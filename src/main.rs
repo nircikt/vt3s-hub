@@ -39,6 +39,19 @@ fn main() -> eframe::Result<()> {
         let _ = std::fs::write(&path, text);
         return Ok(());
     }
+    // 诊断：导出托盘电量图标（32x32 RGBA）到指定目录，便于放大核对
+    if let Some(pos) = args.iter().position(|a| a == "--tray-preview") {
+        let dir = args
+            .get(pos + 1)
+            .cloned()
+            .unwrap_or_else(|| "tray-preview".to_string());
+        if let Ok(paths) = tray::dump_preview(std::path::Path::new(&dir)) {
+            for p in paths {
+                println!("{p}");
+            }
+        }
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("VT3S HUB")
