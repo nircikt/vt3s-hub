@@ -53,8 +53,21 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// 任务栏图标：用窗口默认图标即可（不额外携带二进制资源）
+/// 任务栏/窗口图标：使用官方 256x256 RGBA 帧；尺寸异常时回退到程序化绘制
 fn load_icon() -> egui::IconData {
+    const SIZE: u32 = 256;
+    let bytes = include_bytes!("../assets/icon_256.rgba");
+    if bytes.len() == (SIZE * SIZE * 4) as usize {
+        return egui::IconData {
+            rgba: bytes.to_vec(),
+            width: SIZE,
+            height: SIZE,
+        };
+    }
+    load_icon_fallback()
+}
+
+fn load_icon_fallback() -> egui::IconData {
     let size = 32u32;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
     // 圆角方块 + 内嵌鼠标轮廓的极简图标

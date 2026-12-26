@@ -182,6 +182,52 @@ pub fn icon(p: &egui::Painter, rect: Rect, kind: Icon, color: Color32) {
     }
 }
 
+
+/// 等宽网格行：先把 egui 的自动 item_spacing 清零，再按 gap 精确排布，
+/// 保证 n 个格子加间距刚好等于可用宽度（不再被默认 8px 间距顶出卡片）。
+pub fn grid_row(ui: &mut Ui, cols: usize, gap: f32, mut cell: impl FnMut(usize, &mut Ui, f32)) {
+    let avail = ui.available_width();
+    let n = cols.max(1) as f32;
+    let cw = ((avail - gap * (n - 1.0)) / n).floor().max(20.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for i in 0..cols {
+            cell(i, ui, cw);
+            if i + 1 < cols {
+                ui.add_space(gap);
+            }
+        }
+    });
+}
+
+
+/// 自适应高度卡片：先占一个背景槽位（z 序在最底），再排版内容，
+/// 最后按内容高度把背景补上 —— 卡片永远刚好包住内容，不留大块空白。
+pub fn card_auto(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) -> Rect {
+    let start = ui.cursor().min;
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let inner_max = Rect::from_min_size(
+        Pos2::new(start.x + CARD_PAD, start.y + CARD_PAD),
+        Vec2::new((width - CARD_PAD * 2.0).max(40.0), f32::INFINITY),
+    );
+    let mut bottom = start.y + CARD_PAD;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner_max)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            add(ui);
+            bottom = ui.min_rect().max.y;
+        },
+    );
+    let h = (bottom - start.y) + CARD_PAD;
+    let rect = Rect::from_min_size(start, Vec2::new(width, h));
+    ui.painter()
+        .set(bg, egui::Shape::rect_filled(rect, round(R_CARD), PANEL));
+    ui.advance_cursor_after_rect(rect);
+    rect
+}
+
 // ---------------------------------------------------------------- 卡片
 pub fn paint_card(p: &egui::Painter, rect: Rect) {
     // 生效主题里卡片无边框无阴影，靠白色浮在 #f4f4f5 底色上分层
@@ -204,6 +250,26 @@ pub fn card(ui: &mut Ui, size: Vec2, add: impl FnOnce(&mut Ui)) -> Rect {
         |ui| {
             ui.set_clip_rect(inner.intersect(ui.clip_rect()));
             add(ui);
+            // 自检：内容超出卡片内边距时落盘（VT3S_OVERFLOW=1 时启用），用来定位「UI 被遮挡」
+            if std::env::var("VT3S_OVERFLOW").is_ok() {
+                let used = ui.min_rect();
+                let dx = used.max.x - inner.max.x;
+                let dy = used.max.y - inner.max.y;
+                if dx > 0.5 || dy > 0.5 {
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(std::env::temp_dir().join("vt3s-overflow.txt"))
+                    {
+                        use std::io::Write;
+                        let _ = writeln!(
+                            f,
+                            "card x={:.0} w={:.0} | inner.max.x={:.0} | used.max.x={:.0} dx={:.1} used.max.y={:.0} inner.max.y={:.0} dy={:.1}",
+                            rect.min.x, rect.width(), inner.max.x, used.max.x, dx, used.max.y, inner.max.y, dy
+                        );
+                    }
+                }
+            }
         },
     );
     rect
@@ -327,6 +393,9 @@ pub fn switch(ui: &mut Ui, id: impl std::hash::Hash, on: &mut bool) -> Response 
     if resp.clicked() {
         *on = !*on;
     }
+    // 两个按钮用 egui 原生 Button（在 painter() 之前分配，避免借用冲突与覆盖）
+    // 两个按钮用 egui 原生 Button（在 painter() 之前分配，避免借用冲突与覆盖）
+
     let p = ui.painter();
     let bg = if *on { ACCENT } else { SWITCH_OFF };
     p.rect_filled(rect, round(999.0), bg);
@@ -667,6 +736,229 @@ pub fn dial(
             FAINT,
         );
     }
+}
+
+// ---------------------------------------------------------------- 传感器角度表盘
+/// 官方 A HUB 风格圆形角度表盘：±30° 蓝色弧 + 蓝色指针 + 黄色位置点 + ±1° 步进按钮。
+/// 支持在弧上拖动/点击直接设定角度，也支持左右圆角方块按钮逐度微调。
+pub fn angle_dial(
+    ui: &mut Ui,
+    id: Id,
+    angle: &mut i32,
+    min: i32,
+    max: i32,
+    width: f32,
+) -> Response {
+    const BLUE_ARC: Color32 = Color32::from_rgb(0xd5, 0xe2, 0xfa);
+    const BLUE: Color32 = Color32::from_rgb(0x2f, 0x6b, 0xff);
+    const BLUE_SOFT: Color32 = Color32::from_rgb(0xe6, 0xee, 0xff);
+    const YELLOW: Color32 = Color32::from_rgb(0xff, 0xe6, 0x00);
+    const DIAL_BG: Color32 = Color32::from_rgb(0xf4, 0xf5, 0xf7);
+    const HUB: Color32 = Color32::from_rgb(0xe9, 0xee, 0xf7);
+
+    let scale = (width / 560.0).clamp(0.72, 1.15);
+    let r_arc = 148.0 * scale; // 蓝色弧半径
+    let dial_h = 2.0 * r_arc + 40.0 * scale; // 给整个圆 + 顶部标记留足高度
+    let ctrl_h = 72.0 * scale;
+    let total_h = dial_h + ctrl_h;
+
+
+    let outer_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, total_h));
+    let (_outer, outer_resp) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::hover());
+    // 7. 底部：左 ◀ 按钮、超大角度数字、右 ▶ 按钮
+    let ctrl_y = outer_rect.min.y + dial_h + 8.0 * scale;
+    let btn = 48.0 * scale;
+    let btn_left = Rect::from_min_size(
+        Pos2::new(outer_rect.min.x + 56.0 * scale, ctrl_y),
+        Vec2::splat(btn),
+    );
+    let btn_right = Rect::from_min_size(
+        Pos2::new(outer_rect.max.x - btn - 56.0 * scale, ctrl_y),
+        Vec2::splat(btn),
+    );
+    // 表盘圆心与半径（不裁切整圆）
+    let cx = outer_rect.center().x;
+    let cy = outer_rect.min.y + dial_h * 0.5 + 8.0 * scale;
+    let r_dots = 104.0 * scale; // 小圆点刻度半径
+    let r_hub = 64.0 * scale; // 中心浅灰圆盘半径
+    let needle_len = 86.0 * scale;
+    // 两个按钮用 egui 原生 interact：先分配交互层，确保 ◀ ▶ 命中区生效
+    let left_resp = ui.interact(btn_left, id.with("btn_left"), Sense::click());
+    let right_resp = ui.interact(btn_right, id.with("btn_right"), Sense::click());
+    let mut resp = outer_resp;
+    let mut step_delta = 0;
+    if left_resp.clicked() {
+        step_delta = -1;
+    } else if right_resp.clicked() {
+        step_delta = 1;
+    }
+    if step_delta != 0 {
+        let next = (*angle + step_delta).clamp(min, max);
+        if next != *angle {
+            *angle = next;
+            resp.mark_changed();
+        }
+    }
+    let p = ui.painter();
+
+    // 角度 → 屏幕坐标：-30° 在左侧、+30° 在右侧，0° 正上
+    let point = |deg: f32, r: f32| -> Pos2 {
+        let a = deg.to_radians() - std::f32::consts::FRAC_PI_2;
+        Pos2::new(cx + r * a.cos(), cy + r * a.sin())
+    };
+
+    // 1. 浅灰内盘（扇形，从 -30° 到 +30°，半径 r_dots+14）
+    let r_sector = r_dots + 20.0 * scale;
+    let mut sector = vec![point(-30.0, 0.0)];
+    for i in 0..=48 {
+        sector.push(point(-30.0 + 60.0 * i as f32 / 48.0, r_sector));
+    }
+    sector.push(point(30.0, 0.0));
+    p.add(egui::Shape::convex_polygon(sector, DIAL_BG, Stroke::NONE));
+
+    // 2. 蓝色外弧（-30°…+30°，圆头线帽由分段折线近似）
+    let arc_pts: Vec<Pos2> = (0..=96)
+        .map(|i| point(-30.0 + 60.0 * i as f32 / 96.0, r_arc))
+        .collect();
+    p.add(egui::Shape::line(
+        arc_pts,
+        Stroke {
+            width: 16.0 * scale,
+            color: BLUE_ARC,
+        },
+    ));
+    for deg in [-30.0f32, 30.0] {
+        p.circle_filled(point(deg, r_arc), 8.0 * scale, BLUE_ARC);
+    }
+
+    // 3. 蓝色小圆点刻度（每 5°，沿浅灰圆弧外排布）
+    for deg in (-30..=30).step_by(5) {
+        p.circle_filled(point(deg as f32, r_dots), 2.6 * scale, BLUE);
+    }
+
+    // 4. 刻度文字 -30° / -15° / 0° / 15° / 30°，排在扇形外侧、互不挤压
+    for (deg, label, dx, dy) in [
+        (-30.0f32, "-30°", -6.0f32, 6.0f32),
+        (-15.0, "-15°", -14.0, 0.0),
+        (0.0, "0°", 0.0, 0.0),
+        (15.0, "15°", 14.0, 0.0),
+        (30.0, "30°", 6.0, 6.0),
+    ] {
+        let g = p.layout(label.to_owned(), FontId::proportional(12.5 * scale), TEXT, f32::INFINITY);
+        let pos = point(deg, r_sector + 10.0 * scale)
+            + Vec2::new(dx * scale, dy * scale);
+        p.galley(
+            Pos2::new(pos.x - g.size().x * 0.5, pos.y - g.size().y * 0.5),
+            g,
+            TEXT,
+        );
+    }
+
+    // 5. 中心浅灰圆盘 + 蓝色指针 + 蓝色中心点
+    p.circle_filled(Pos2::new(cx, cy), r_hub, HUB);
+    let a = (*angle as f32).clamp(min as f32, max as f32);
+    let needle_top = Pos2::new(cx, cy - needle_len);
+    p.line_segment(
+        [Pos2::new(cx, cy), needle_top],
+        Stroke {
+            width: 7.0 * scale,
+            color: BLUE,
+        },
+    );
+    p.circle_filled(Pos2::new(cx, cy), 17.0 * scale, BLUE);
+
+    // 6. 顶部蓝色倒三角 + 黄色圆点（黄色沿弧定位，蓝色三角固定在弧顶指示 0°）
+    let marker = point(a, r_arc);
+    let tri_y = point(0.0, r_arc).y + 8.0 * scale;
+    let tri = vec![
+        Pos2::new(cx - 8.0 * scale, tri_y),
+        Pos2::new(cx + 8.0 * scale, tri_y),
+        Pos2::new(cx, tri_y + 13.0 * scale),
+    ];
+    p.add(egui::Shape::convex_polygon(tri, BLUE, Stroke::NONE));
+    p.circle_filled(marker, 14.0 * scale, PANEL);
+    p.circle_filled(marker, 11.0 * scale, YELLOW);
+    p.circle_stroke(marker, 11.0 * scale, Stroke::new(2.0 * scale, BLUE));
+
+    // 7. 底部：左 ◀ / 超大角度数字 / 右 ▶ 圆角方块按钮（实际交互在绘制前通过
+    //    ctx.input 读取，避免被后续 allocate/interact 抢占点击）
+    let btn_fill = BLUE_SOFT;
+    p.rect_filled(btn_left, round(10.0 * scale), btn_fill);
+    p.rect_filled(btn_right, round(10.0 * scale), btn_fill);
+    let tri_s = 11.0 * scale;
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(btn_left.center().x + tri_s * 0.55, btn_left.center().y - tri_s),
+            Pos2::new(btn_left.center().x + tri_s * 0.55, btn_left.center().y + tri_s),
+            Pos2::new(btn_left.center().x - tri_s * 0.7, btn_left.center().y),
+        ],
+        BLUE,
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(btn_right.center().x - tri_s * 0.55, btn_right.center().y - tri_s),
+            Pos2::new(btn_right.center().x - tri_s * 0.55, btn_right.center().y + tri_s),
+            Pos2::new(btn_right.center().x + tri_s * 0.7, btn_right.center().y),
+        ],
+        BLUE,
+        Stroke::NONE,
+    ));
+
+    // egui 的点击由后续控件消费；这里直接按窗口坐标命中按钮矩形做 ±1°
+    let click_delta = ui.ctx().input(|i| {
+        if !i.pointer.primary_clicked() {
+            return 0;
+        }
+        match i.pointer.interact_pos() {
+            Some(pos) if btn_left.contains(pos) => -1,
+            Some(pos) if btn_right.contains(pos) => 1,
+            _ => 0,
+        }
+    });
+    if click_delta != 0 {
+        let next = (*angle + click_delta).clamp(min, max);
+        if next != *angle {
+            *angle = next;
+            resp.mark_changed();
+        }
+    }
+
+    // 弧面拖拽/点击交互层（只覆盖表盘区域，不争夺底部按钮的点击）
+    let dial_rect = Rect::from_min_size(
+        Pos2::new(outer_rect.min.x, outer_rect.min.y),
+        Vec2::new(width, dial_h),
+    );
+    let dial_resp = ui.interact(dial_rect, id.with("dial"), Sense::drag());
+    let big = format!("{}°", *angle);
+    let bg = p.layout(
+        big.clone(),
+        FontId::proportional(48.0 * scale),
+        TEXT,
+        f32::INFINITY,
+    );
+    p.galley(
+        Pos2::new(cx - bg.size().x * 0.5, ctrl_y + (btn - bg.size().y) * 0.5),
+        bg,
+        TEXT,
+    );
+
+    if dial_resp.dragged() || dial_resp.clicked() {
+        if let Some(pos) = dial_resp.interact_pointer_pos() {
+            let dx = pos.x - cx;
+            let dy = -(pos.y - cy); // 向上为正
+            let deg = dy.atan2(dx).to_degrees();
+            let clamped = deg.round().clamp(min as f32, max as f32) as i32;
+            if clamped != *angle {
+                *angle = clamped;
+                resp.mark_changed();
+            }
+        }
+    }
+    if dial_resp.hovered() || left_resp.hovered() || right_resp.hovered() {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    resp
 }
 
 /// 顶部小标题 + 右侧说明的组合（卡片头部）

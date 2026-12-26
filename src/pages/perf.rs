@@ -3,7 +3,7 @@ use crate::model::{POLLING_CODES, SCAN_CODES};
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{Ui, Vec2};
+use eframe::egui::Ui;
 
 const RATES: [&str; 4] = ["1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz"];
 const HZ: [u16; 4] = [1000, 2000, 4000, 8000];
@@ -25,8 +25,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     ui.add_space(14.0);
 
     // ---------- 回报率
-    let h1 = 172.0;
-    card(ui, Vec2::new(w, h1), |ui| {
+    card_auto(ui, w, |ui| {
         let iw = inner(w);
         card_head(ui, iw, "回报率 · 轮询率", "寄存器 0x80");
         ui.add_space(2.0);
@@ -57,8 +56,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     ui.add_space(GAP);
 
     // ---------- 按键扫描率（本次新增）
-    let h2h = 182.0;
-    card(ui, Vec2::new(w, h2h), |ui| {
+    card_auto(ui, w, |ui| {
         let iw = inner(w);
         ui.horizontal(|ui| {
             card_head(ui, iw - 90.0, "按键扫描率", "寄存器 0x81");
@@ -101,8 +99,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     ui.add_space(GAP);
 
     // ---------- 按键防抖延迟（按下去抖 + 抬起去抖，同一张卡两个页签）
-    let h3 = 330.0;
-    card(ui, Vec2::new(w, h3), |ui| {
+    card_auto(ui, w, |ui| {
         let iw = inner(w);
         card_head(ui, iw, "按键防抖延迟(ms)", "寄存器 0xC0 / 0xC1");
         ui.add_space(2.0);
@@ -161,8 +158,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     ui.add_space(GAP);
 
     // ---------- 性能块（只读）
-    let h4 = 168.0;
-    card(ui, Vec2::new(w, h4), |ui| {
+    card_auto(ui, w, |ui| {
         let iw = inner(w);
         card_head(ui, iw, "性能块", "0xDC · 7 字节");
         ui.add_space(8.0);

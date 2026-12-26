@@ -97,6 +97,48 @@ pub fn cols2(
     );
 }
 
+
+/// 两列（自适应高度）：左右两列各自自上而下排，卡片按内容撑高，最后把光标推到较高的一列
+pub fn cols2_auto(
+    ui: &mut Ui,
+    app: &mut App,
+    width: f32,
+    gap: f32,
+    frac: f32,
+    left: impl FnOnce(&mut App, &mut Ui, f32),
+    right: impl FnOnce(&mut App, &mut Ui, f32),
+) {
+    let start = ui.cursor().min;
+    let lw = ((width - gap) * frac).round();
+    let rw = width - gap - lw;
+    let mut bottom = start.y;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(start, Vec2::new(lw, f32::INFINITY)))
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            left(app, ui, lw);
+            bottom = bottom.max(ui.min_rect().max.y);
+        },
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(
+                Pos2::new(start.x + lw + gap, start.y),
+                Vec2::new(rw, f32::INFINITY),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            right(app, ui, rw);
+            bottom = bottom.max(ui.min_rect().max.y);
+        },
+    );
+    ui.advance_cursor_after_rect(Rect::from_min_max(
+        start,
+        Pos2::new(start.x + width, bottom),
+    ));
+}
+
 /// 三等分列
 pub fn cols3(
     ui: &mut Ui,

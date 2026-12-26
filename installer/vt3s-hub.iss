@@ -1,0 +1,58 @@
+; VT3S HUB — Inno Setup 6 Unicode 安装脚本（Windows x64）
+; 编译：ISCC.exe installer\vt3s-hub.iss
+; 产物：..\dist\VT3S-HUB-1.0.3-Setup.exe
+
+#define MyAppName "VT3S HUB"
+#define MyAppVersion "1.0.3"
+#define MyAppPublisher "nircikt"
+#define MyAppExeName "vt3s-hub.exe"
+
+[Setup]
+AppId={{28867157-2C6F-4C44-8B26-974775FBAFDA}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={code:GetDefaultDir}
+DisableDirPage=no
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+OutputDir=..\dist
+OutputBaseFilename=VT3S-HUB-1.0.3-Setup
+SetupIconFile=..\assets\icon.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName={#MyAppName}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+
+[Languages]
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+Source: "..\target\release\vt3s-hub.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
+Name: "{autoprograms}\{#MyAppName}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function GetDefaultDir(Param: String): String;
+begin
+  if DirExists('D:\') then
+    Result := 'D:\VT3S HUB'
+  else
+    Result := ExpandConstant('{localappdata}\Programs\VT3S HUB');
+end;

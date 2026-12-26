@@ -2,7 +2,7 @@ use crate::app::App;
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{self, Align, Layout, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{self, Pos2, Sense, Ui, Vec2};
 
 pub const KEYS: [&str; 8] = [
     "左键", "右键", "中键", "滚轮上", "滚轮下", "前进", "后退", "DPI 键",
@@ -32,39 +32,34 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     );
     ui.add_space(14.0);
 
-    let h1 = 322.0;
-    cols2(
+    cols2_auto(
         ui,
         app,
         w,
         GAP,
-        h1,
         0.30,
         |app, ui, cw| {
-            card(ui, Vec2::new(cw, h1), |ui| {
+            card_auto(ui, cw, |ui| {
                 let iw = inner(cw);
                 card_head(ui, iw, "按键", "8 个物理键");
                 ui.add_space(10.0);
-                let cw2 = (iw - 8.0) / 2.0;
-                for (i, _name) in KEYS.iter().enumerate() {
-                    if i % 2 == 0 {
-                        ui.horizontal(|ui| {
-                            for j in i..(i + 2).min(KEYS.len()) {
-                                if chip(
-                                    ui,
-                                    &format!("key{}", j),
-                                    KEYS[j],
-                                    app.remap_key == j,
-                                    cw2,
-                                    38.0,
-                                ) {
-                                    app.remap_key = j;
-                                }
-                                ui.add_space(8.0);
-                            }
-                        });
-                        ui.add_space(8.0);
+                for row in 0..(KEYS.len() + 1) / 2 {
+                    let base_idx = row * 2;
+                    let mut picked: Option<usize> = None;
+                    grid_row(ui, 2, 8.0, |c, ui, cell_w| {
+                        let j = base_idx + c;
+                        if j >= KEYS.len() {
+                            return;
+                        }
+                        if chip(ui, &format!("key{}", j), KEYS[j], app.remap_key == j, cell_w, 38.0)
+                        {
+                            picked = Some(j);
+                        }
+                    });
+                    if let Some(j) = picked {
+                        app.remap_key = j;
                     }
+                    ui.add_space(8.0);
                 }
                 ui.add_space(4.0);
                 note(
@@ -75,37 +70,26 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             });
         },
         |app, ui, cw| {
-            let hw = (cw - GAP) * 0.46;
-            let rw = cw - GAP - hw;
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(cw, h1), Sense::hover());
-            let left = Rect::from_min_size(rect.min, Vec2::new(hw, h1));
-            let right = Rect::from_min_size(
-                Pos2::new(rect.min.x + hw + GAP, rect.min.y),
-                Vec2::new(rw, h1),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(left)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    card(ui, Vec2::new(hw, h1), |ui| {
+            cols2_auto(
+                ui,
+                app,
+                cw,
+                GAP,
+                0.46,
+                |app, ui, hw| {
+                    card_auto(ui, hw, |ui| {
                         let iw = inner(hw);
                         card_head(ui, iw, "键位示意", "");
-                        ui.add_space(4.0);
+                        ui.add_space(10.0);
                         let (area, _) =
-                            ui.allocate_exact_size(Vec2::new(iw, h1 - 90.0), Sense::hover());
+                            ui.allocate_exact_size(Vec2::new(iw, 248.0), Sense::hover());
                         mouse_outline(ui.painter(), area, ACCENT, Vec2::ZERO);
                         let label = format!("当前选中：{}", KEYS[app.remap_key]);
                         centered_text(ui, area, &label, f_tiny(), MUTED);
                     });
                 },
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(right)
-                    .layout(Layout::top_down(Align::Min)),
-                |ui| {
-                    card(ui, Vec2::new(rw, h1), |ui| {
+                |app, ui, rw| {
+                    card_auto(ui, rw, |ui| {
                         let iw = inner(rw);
                         card_head(ui, iw, "映射模式", "");
                         ui.add_space(10.0);
@@ -148,8 +132,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     ui.add_space(GAP);
 
     // ---------- 映射目标
-    let h2h = 196.0;
-    card(ui, Vec2::new(w, h2h), |ui| {
+    card_auto(ui, w, |ui| {
         let iw = inner(w);
         card_head(
             ui,
@@ -158,42 +141,38 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             &format!("当前：{} · {}", KEYS[app.remap_key], MODES[app.remap_mode].0),
         );
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            for (i, tab) in ["基础字符", "多媒体", "键盘字符"].iter().enumerate() {
-                if chip(
-                    ui,
-                    &format!("rtab{}", i),
-                    tab,
-                    app.remap_tab == i,
-                    92.0,
-                    30.0,
-                ) {
-                    app.remap_tab = i;
-                }
-                ui.add_space(6.0);
+        let mut pick_tab: Option<usize> = None;
+        grid_row(ui, 3, 8.0, |i, ui, cell_w| {
+            let tab = ["基础字符", "多媒体", "键盘字符"][i];
+            if chip(ui, &format!("rtab{}", i), tab, app.remap_tab == i, cell_w.min(132.0), 30.0) {
+                pick_tab = Some(i);
             }
         });
+        if let Some(i) = pick_tab {
+            app.remap_tab = i;
+        }
         ui.add_space(10.0);
         if app.remap_tab == 0 {
-            let cw = ((iw - GAP * 9.0) / 10.0).floor();
             for row in 0..2 {
-                ui.horizontal(|ui| {
-                    for c in 0..10 {
-                        let idx = row * 10 + c;
-                        if idx >= CHARS.len() {
-                            break;
-                        }
-                        if chip(ui, &format!("ch{}", idx), CHARS[idx], false, cw, 40.0) {
-                            let now = ui.input(|i| i.time);
-                            let msg = format!(
-                                "{} → {}（仅界面预览，未写板载）",
-                                KEYS[app.remap_key], CHARS[idx]
-                            );
-                            app.toast(msg, now);
-                        }
-                        ui.add_space(GAP);
+                let base_idx = row * 10;
+                let mut picked: Option<usize> = None;
+                grid_row(ui, 10, 10.0, |c, ui, cell_w| {
+                    let idx = base_idx + c;
+                    if idx >= CHARS.len() {
+                        return;
+                    }
+                    if chip(ui, &format!("ch{}", idx), CHARS[idx], false, cell_w, 40.0) {
+                        picked = Some(idx);
                     }
                 });
+                if let Some(idx) = picked {
+                    let now = ui.input(|i| i.time);
+                    let msg = format!(
+                        "{} → {}（仅界面预览，未写板载）",
+                        KEYS[app.remap_key], CHARS[idx]
+                    );
+                    app.toast(msg, now);
+                }
                 ui.add_space(8.0);
             }
         } else {

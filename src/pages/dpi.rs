@@ -32,24 +32,20 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     }
     let sel = app.dpi_sel;
     let indep = app.dpi_independent;
-    let card_h = if indep { 372.0 } else { 300.0 };
-
-    cols2(
+    cols2_auto(
         ui,
         app,
         w,
         GAP,
-        card_h,
         0.27,
-        |app, ui, cw| slot_card(app, ui, cw, card_h),
-        |app, ui, cw| edit_card(app, ui, cw, card_h, sel, indep),
+        |app, ui, cw| slot_card(app, ui, cw),
+        |app, ui, cw| edit_card(app, ui, cw, sel, indep),
     );
 
     ui.add_space(GAP);
 
     // ---------- 档位总表
-    let h2h = 148.0;
-    card(ui, Vec2::new(w, h2h), |ui| {
+    card_auto(ui, w, |ui| {
         let iw = inner(w);
         card_head(ui, iw, "档位表", "寄存器 0x96 / 0x88 / 0xC8");
         ui.add_space(8.0);
@@ -75,8 +71,8 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
 }
 
 /// 左卡：DPI 档位列表（点一下切到该档编辑，绿点＝当前生效档）
-fn slot_card(app: &mut App, ui: &mut Ui, cw: f32, h: f32) {
-    card(ui, Vec2::new(cw, h), |ui| {
+fn slot_card(app: &mut App, ui: &mut Ui, cw: f32) {
+    card_auto(ui, cw, |ui| {
         let iw = inner(cw);
         card_head(
             ui,
@@ -85,72 +81,71 @@ fn slot_card(app: &mut App, ui: &mut Ui, cw: f32, h: f32) {
             &format!("{} / {}", app.edit.slots.len(), MAX_SLOTS),
         );
         ui.add_space(14.0);
-        let gap = 8.0;
-        let pill_w = ((iw - gap) * 0.5).floor().max(70.0);
         let pill_h = 40.0;
         let n = app.edit.slots.len();
         let mut i = 0usize;
         while i < n {
-            ui.horizontal(|ui| {
-                for k in 0..2usize {
-                    let idx = i + k;
-                    if idx >= n {
-                        return;
-                    }
-                    let val = app.edit.slots[idx].x;
-                    let is_sel = idx == app.dpi_sel;
-                    let is_active = idx == app.edit.active_index;
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::hover());
-                    let resp = ui.interact(rect, Id::new(("dpipill", idx)), Sense::click());
-                    if resp.hovered() {
-                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
-                    }
-                    let p = ui.painter();
-                    let (bg, fg) = if is_sel {
-                        (ACCENT_SOFT, ACCENT_STRONG)
-                    } else if resp.hovered() {
-                        (PANEL_RAISED, TEXT)
-                    } else {
-                        (PANEL, MUTED)
-                    };
-                    p.rect(
-                        rect,
-                        round(R_SM),
-                        bg,
-                        egui::Stroke {
-                            width: 1.0,
-                            color: if is_sel {
-                                alpha(ACCENT, 90)
-                            } else {
-                                BORDER_SOFT
-                            },
+            let base_idx = i;
+            let mut picked: Option<usize> = None;
+            grid_row(ui, 2, 8.0, |k, ui, cell_w| {
+                let idx = base_idx + k;
+                if idx >= n {
+                    return;
+                }
+                let val = app.edit.slots[idx].x;
+                let is_sel = idx == app.dpi_sel;
+                let is_active = idx == app.edit.active_index;
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(cell_w, pill_h), Sense::hover());
+                let resp = ui.interact(rect, Id::new(("dpipill", idx)), Sense::click());
+                if resp.hovered() {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                }
+                let p = ui.painter();
+                let (bg, fg) = if is_sel {
+                    (ACCENT_SOFT, ACCENT_STRONG)
+                } else if resp.hovered() {
+                    (PANEL_RAISED, TEXT)
+                } else {
+                    (PANEL, MUTED)
+                };
+                p.rect(
+                    rect,
+                    round(R_SM),
+                    bg,
+                    egui::Stroke {
+                        width: 1.0,
+                        color: if is_sel {
+                            alpha(ACCENT, 90)
+                        } else {
+                            BORDER_SOFT
                         },
-                    );
-                    let g = p.layout(
-                        val.to_string(),
-                        egui::FontId::proportional(14.5),
-                        fg,
-                        f32::INFINITY,
-                    );
-                    p.galley(
-                        Pos2::new(
-                            rect.center().x - g.size().x * 0.5,
-                            rect.center().y - g.size().y * 0.5,
-                        ),
-                        g,
-                        fg,
-                    );
-                    if is_active {
-                        p.circle_filled(Pos2::new(rect.max.x - 9.0, rect.min.y + 9.0), 2.5, OK);
-                    }
-                    if resp.clicked() {
-                        app.dpi_sel = idx;
-                    }
-                    ui.add_space(gap);
+                    },
+                );
+                let g = p.layout(
+                    val.to_string(),
+                    egui::FontId::proportional(14.5),
+                    fg,
+                    f32::INFINITY,
+                );
+                p.galley(
+                    Pos2::new(
+                        rect.center().x - g.size().x * 0.5,
+                        rect.center().y - g.size().y * 0.5,
+                    ),
+                    g,
+                    fg,
+                );
+                if is_active {
+                    p.circle_filled(Pos2::new(rect.max.x - 9.0, rect.min.y + 9.0), 2.5, OK);
+                }
+                if resp.clicked() {
+                    picked = Some(idx);
                 }
             });
-            ui.add_space(gap);
+            if let Some(idx) = picked {
+                app.dpi_sel = idx;
+            }
+            ui.add_space(8.0);
             i += 2;
         }
 
@@ -182,8 +177,8 @@ fn sel_index(app: &App) -> usize {
 }
 
 /// 右卡：色带滑杆（官方 A HUB 同款交互）
-fn edit_card(app: &mut App, ui: &mut Ui, cw: f32, h: f32, sel: usize, indep: bool) {
-    card(ui, Vec2::new(cw, h), |ui| {
+fn edit_card(app: &mut App, ui: &mut Ui, cw: f32, sel: usize, indep: bool) {
+    card_auto(ui, cw, |ui| {
         let iw = inner(cw);
 
         // 头部：标题 + 右侧「独立 XY」开关

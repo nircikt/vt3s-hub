@@ -37,7 +37,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let group = app.edit.active_group + 1;
 
     // ---------- 第一行：电量仪表 + 设备信息
-    let h1 = 306.0;
+    let h1 = 326.0;
     cols2(
         ui,
         app,

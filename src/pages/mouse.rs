@@ -4,7 +4,7 @@ use crate::model::preset_official;
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{Ui, Vec2};
+use eframe::egui::Ui;
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let connected = app.snap.is_some();
@@ -22,16 +22,14 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     );
     ui.add_space(14.0);
 
-    let h = 214.0;
-    cols2(
+    cols2_auto(
         ui,
         app,
         w,
         GAP,
-        h,
         0.5,
         |app, ui, cw| {
-            card(ui, Vec2::new(cw, h), |ui| {
+            card_auto(ui, cw, |ui| {
                 let iw = inner(cw);
                 card_head(ui, iw, "无线休眠", "寄存器 0xC2");
                 ui.add_space(4.0);
@@ -43,27 +41,21 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     ("60 分钟", 60),
                     ("永不", 0xFF),
                 ];
-                let cw3 = ((iw - 16.0) / 3.0).floor();
                 for row in 0..2 {
-                    ui.horizontal(|ui| {
-                        for c in 0..3 {
-                            let idx = row * 3 + c;
-                            let (label, value) = options[idx];
-                            let selected = app.edit.sleep_minutes == value;
-                            if chip(
-                                ui,
-                                &format!("sleep{}", idx),
-                                label,
-                                selected,
-                                cw3,
-                                36.0,
-                            ) {
-                                app.edit.sleep_minutes = value;
-                                app.mark_dirty();
-                            }
-                            ui.add_space(8.0);
+                    let base_idx = row * 3;
+                    let mut picked: Option<u8> = None;
+                    grid_row(ui, 3, 8.0, |c, ui, cell_w| {
+                        let idx = base_idx + c;
+                        let (label, value) = options[idx];
+                        let selected = app.edit.sleep_minutes == value;
+                        if chip(ui, &format!("sleep{}", idx), label, selected, cell_w, 36.0) {
+                            picked = Some(value);
                         }
                     });
+                    if let Some(v) = picked {
+                        app.edit.sleep_minutes = v;
+                        app.mark_dirty();
+                    }
                     ui.add_space(8.0);
                 }
                 ui.add_space(2.0);
@@ -77,7 +69,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             });
         },
         |app, ui, cw| {
-            card(ui, Vec2::new(cw, h), |ui| {
+            card_auto(ui, cw, |ui| {
                 let iw = inner(cw);
                 card_head(ui, iw, "无线与提示", "寄存器 0xD8 / 0xD9");
                 ui.add_space(6.0);
@@ -116,16 +108,14 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     );
     ui.add_space(GAP);
 
-    let h2 = 214.0;
-    cols2(
+    cols2_auto(
         ui,
         app,
         w,
         GAP,
-        h2,
         0.5,
         |app, ui, cw| {
-            card(ui, Vec2::new(cw, h2), |ui| {
+            card_auto(ui, cw, |ui| {
                 let iw = inner(cw);
                 card_head(ui, iw, "通讯协议", "全局寄存器 0x00:0x60");
                 ui.add_space(6.0);
@@ -151,7 +141,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             });
         },
         |app, ui, cw| {
-            card(ui, Vec2::new(cw, h2), |ui| {
+            card_auto(ui, cw, |ui| {
                 let iw = inner(cw);
                 card_head(ui, iw, "配置组", "0x01:0x0C");
                 ui.add_space(6.0);
@@ -163,25 +153,27 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     iw,
                 );
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    for g in 0..3 {
-                        let active = app.edit.active_group == g;
-                        if chip(
-                            ui,
-                            &format!("group{}", g),
-                            &format!("第 {} 组", g + 1),
-                            active,
-                            92.0,
-                            34.0,
-                        ) && connected
-                        {
-                            app.link.send(Job::SwitchGroup(g));
-                            app.edit.active_group = g;
-                            app.mark_dirty();
-                        }
-                        ui.add_space(6.0);
+                let mut pick_group: Option<i32> = None;
+                grid_row(ui, 3, 8.0, |g, ui, cell_w| {
+                    let active = app.edit.active_group == g as i32;
+                    if chip(
+                        ui,
+                        &format!("group{}", g),
+                        &format!("第 {} 组", g + 1),
+                        active,
+                        cell_w,
+                        34.0,
+                    ) {
+                        pick_group = Some(g as i32);
                     }
                 });
+                if let Some(g) = pick_group {
+                    if connected {
+                        app.link.send(Job::SwitchGroup(g));
+                    }
+                    app.edit.active_group = g;
+                    app.mark_dirty();
+                }
                 ui.add_space(12.0);
                 rule(ui, iw);
                 if button(ui, "factory", "恢复官方默认参数", Btn::Ghost, 176.0).clicked() {

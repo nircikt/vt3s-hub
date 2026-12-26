@@ -21,7 +21,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     );
     ui.add_space(14.0);
 
-    let h = 336.0;
+    let h = 364.0;
     cols2(
         ui,
         app,

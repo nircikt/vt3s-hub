@@ -1,4 +1,5 @@
 /target
+dist/_probe/
 *.ppm
 *.pdb
 .vscode/
