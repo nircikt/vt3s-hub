@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.20";
+pub const APP_VERSION: &str = "1.0.21";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -333,6 +333,9 @@ impl eframe::App for App {
         }
         let busy = hw_busy || self.apply_at.is_some();
 
+        // 标题栏：左侧鼠标图标 + 程序名，右侧最小化/最大化/关闭；整条空白都可拖窗口
+        self.titlebar(ctx);
+
         // 侧栏
         egui::SidePanel::left("nav")
             .exact_width(SIDEBAR_W)
@@ -354,7 +357,7 @@ impl eframe::App for App {
                         color: BORDER_SOFT,
                     },
                 );
-                self.brand(ui, ctx);
+                self.brand(ui);
                 ui.add_space(18.0);
                 let w = ui.available_width();
                 let mut label = String::from("控制台");
@@ -508,9 +511,6 @@ impl eframe::App for App {
                         ui.add_space(40.0);
                     });
             });
-
-        // 窗口按钮浮在页面右上角（不再单独占一条标题栏，省掉整条留白）
-        self.caption_buttons(ctx);
 
         // 日志浮层（点顶栏状态可开）
         if self.show_log {
@@ -766,17 +766,8 @@ impl App {
         true
     }
 
-    fn brand(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn brand(&self, ui: &mut egui::Ui) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
-        // 没有标题栏了：品牌区兼作拖动窗口的抓手（双击最大化/还原）
-        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let grab = ui.interact(rect, Id::new("brand-drag"), Sense::click_and_drag());
-        if grab.drag_started() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        if grab.double_clicked() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
-        }
         let mark = Rect::from_min_size(rect.min + Vec2::new(0.0, 5.0), Vec2::splat(34.0));
         ui.painter().rect_filled(mark, round(10.0), accent_soft(28));
         icon(
@@ -800,82 +791,139 @@ impl App {
             .galley(Pos2::new(mark.max.x + 12.0, rect.min.y + 25.0), meta, FAINT);
     }
 
-    /// 窗口按钮不再单独占一条标题栏，直接浮在页面右上角，整条顶部留白省掉。
-    fn caption_buttons(&mut self, ctx: &egui::Context) {
-        const BW: f32 = 44.0;
-        const BH: f32 = 30.0;
+    /// 自绘标题栏：左侧小鼠标图标 + 程序名，右侧最小化/最大化/关闭；整条空白都可拖窗口。
+    fn titlebar(&mut self, ctx: &egui::Context) {
+        const H: f32 = 36.0;
+        const BW: f32 = 46.0;
         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let screen = ctx.screen_rect();
-        // 首帧窗口还没真正显示出来时 screen_rect 可能是 0，直接跳过，避免负尺寸 panic
-        if screen.width() < BW * 3.0 + 40.0 || screen.height() < BH + 10.0 {
-            return;
-        }
-        egui::Area::new(Id::new("winbtns"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(screen.max.x - BW * 3.0, screen.min.y + 3.0))
+        egui::TopBottomPanel::top("winbar")
+            .exact_height(H)
+            .frame(
+                egui::Frame::none()
+                    .fill(Color32::from_rgb(0xF3, 0xF3, 0xF4)),
+            )
+            .show_separator_line(false)
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                ui.horizontal(|ui| {
-                    for i in 0..3u8 {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(BW, BH), Sense::click());
-                        let close = i == 2;
-                        if resp.hovered() {
-                            let fill = if close {
-                                Color32::from_rgb(0xE8, 0x11, 0x23)
-                            } else {
-                                Color32::from_rgb(0xEC, 0xEE, 0xF1)
-                            };
-                            ui.painter().rect_filled(r, round(6.0), fill);
-                        }
-                        let fg = if resp.hovered() && close {
-                            Color32::WHITE
+                let rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rect.min.x, rect.max.y - 0.5),
+                        Pos2::new(rect.max.x, rect.max.y - 0.5),
+                    ],
+                    egui::Stroke {
+                        width: 1.0,
+                        color: BORDER_SOFT,
+                    },
+                );
+
+                // 左侧：小鼠标图标 + 程序名
+                let mark = Rect::from_center_size(
+                    Pos2::new(rect.min.x + 26.0, rect.center().y - 0.5),
+                    Vec2::splat(22.0),
+                );
+                ui.painter().rect_filled(mark, round(6.0), Color32::WHITE);
+                ui.painter().rect_stroke(
+                    mark,
+                    round(6.0),
+                    egui::Stroke {
+                        width: 1.0,
+                        color: BORDER_SOFT,
+                    },
+                );
+                icon(
+                    ui.painter(),
+                    Rect::from_center_size(mark.center(), Vec2::splat(13.0)),
+                    Icon::Mouse,
+                    TEXT,
+                );
+                let name = ui.painter().layout(
+                    APP_NAME.to_string(),
+                    egui::FontId::proportional(11.5),
+                    MUTED,
+                    f32::INFINITY,
+                );
+                let name_y = rect.center().y - name.size().y * 0.5 - 0.5;
+                ui.painter().galley(
+                    Pos2::new(mark.max.x + 8.0, name_y),
+                    name,
+                    MUTED,
+                );
+
+                // 空白处拖动窗口，双击切换最大化
+                let drag = Rect::from_min_max(
+                    rect.min,
+                    Pos2::new(rect.max.x - BW * 3.0, rect.max.y),
+                );
+                let bar = ui.interact(drag, Id::new("winbar-drag"), Sense::click_and_drag());
+                if bar.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if bar.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                }
+
+                // 右侧三个窗口按钮
+                for i in 0..3 {
+                    let r = Rect::from_min_size(
+                        Pos2::new(rect.max.x - BW * 3.0 + BW * i as f32, rect.min.y),
+                        Vec2::new(BW, H),
+                    );
+                    let resp = ui.interact(r, Id::new(("winbtn", i)), Sense::click());
+                    let close = i == 2;
+                    if resp.hovered() {
+                        let fill = if close {
+                            Color32::from_rgb(0xE8, 0x11, 0x23)
                         } else {
-                            TEXT
+                            Color32::from_rgb(0xE7, 0xE8, 0xEB)
                         };
-                        let c = r.center();
-                        let stroke = egui::Stroke {
-                            width: 1.1,
-                            color: fg,
-                        };
-                        match i {
-                            0 => {
-                                ui.painter().line_segment(
-                                    [
-                                        Pos2::new(c.x - 5.0, c.y + 0.5),
-                                        Pos2::new(c.x + 5.0, c.y + 0.5),
-                                    ],
-                                    stroke,
-                                );
-                            }
-                            1 => {
-                                let sq = Rect::from_center_size(c, Vec2::splat(9.0));
-                                ui.painter().rect_stroke(sq, 1.5, stroke);
-                            }
-                            _ => {
-                                for (a, b) in [
-                                    (Vec2::new(-4.5, -4.5), Vec2::new(4.5, 4.5)),
-                                    (Vec2::new(4.5, -4.5), Vec2::new(-4.5, 4.5)),
-                                ] {
-                                    ui.painter().line_segment([c + a, c + b], stroke);
-                                }
-                            }
+                        ui.painter().rect_filled(r, 0.0, fill);
+                    }
+                    let fg = if resp.hovered() && close {
+                        Color32::WHITE
+                    } else {
+                        TEXT
+                    };
+                    let c = r.center();
+                    let stroke = egui::Stroke {
+                        width: 1.1,
+                        color: fg,
+                    };
+                    match i {
+                        0 => {
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(c.x - 5.0, c.y + 0.5),
+                                    Pos2::new(c.x + 5.0, c.y + 0.5),
+                                ],
+                                stroke,
+                            );
                         }
-                        let resp = match i {
-                            0 => resp.on_hover_text("最小化"),
-                            1 => resp.on_hover_text(if is_max { "还原" } else { "最大化" }),
-                            _ => resp.on_hover_text("收进系统托盘 · 右键托盘图标可退出"),
-                        };
-                        if resp.clicked() {
-                            match i {
-                                0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                                1 => {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max))
-                                }
-                                _ => self.hide_to_tray(ctx),
+                        1 => {
+                            let sq = Rect::from_center_size(c, Vec2::splat(9.0));
+                            ui.painter().rect_stroke(sq, 1.0, stroke);
+                        }
+                        _ => {
+                            for (a, b) in [
+                                (Vec2::new(-4.5, -4.5), Vec2::new(4.5, 4.5)),
+                                (Vec2::new(4.5, -4.5), Vec2::new(-4.5, 4.5)),
+                            ] {
+                                ui.painter().line_segment([c + a, c + b], stroke);
                             }
                         }
                     }
-                });
+                    let resp = match i {
+                        0 => resp.on_hover_text("最小化"),
+                        1 => resp.on_hover_text(if is_max { "还原" } else { "最大化" }),
+                        _ => resp.on_hover_text("收进系统托盘 · 右键托盘图标可退出"),
+                    };
+                    if resp.clicked() {
+                        match i {
+                            0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                            1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max)),
+                            _ => self.hide_to_tray(ctx),
+                        }
+                    }
+                }
             });
     }
 
