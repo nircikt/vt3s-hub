@@ -870,8 +870,9 @@ pub fn dial(
 }
 
 // ---------------------------------------------------------------- 传感器角度表盘
-/// 官方 A HUB 风格圆形角度表盘：±30° 蓝色弧 + 蓝色指针 + 黄色位置点 + ±1° 步进按钮。
-/// 支持在弧上拖动/点击直接设定角度，也支持左右圆角方块按钮逐度微调。
+/// 官方 A HUB 风格圆形角度表盘：±30° 蓝色弧 + 蓝色指针 + 黄色位置点 + ±0.1° 步进按钮。
+/// 角度以 0.1° 为单位（`angle` = 度数 ×10）；支持弧上拖动/点击设定、
+/// 左右按钮 0.1° 微调，以及点大数字直接键入（回车确认、Esc 取消）。
 pub fn angle_dial(
     ui: &mut Ui,
     id: Id,
@@ -895,8 +896,9 @@ pub fn angle_dial(
 
     let scale = (width / 560.0).clamp(0.72, 1.15);
     let r_arc = 148.0 * scale; // 蓝色弧半径
-    let dial_h = 2.0 * r_arc + 40.0 * scale; // 给整个圆 + 顶部标记留足高度
     let ctrl_h = 72.0 * scale;
+    // 圆盘只画上半圈：高度按「顶部留白 + 弧半径 + 中心圆盘」算，不再给下半圈留空
+    let dial_h = 28.0 * scale + r_arc + 64.0 * scale + 22.0 * scale;
     let total_h = dial_h + ctrl_h;
 
 
@@ -915,12 +917,30 @@ pub fn angle_dial(
     );
     let left_resp = ui.interact(btn_left, id.with("btn_left"), Sense::click());
     let right_resp = ui.interact(btn_right, id.with("btn_right"), Sense::click());
+    // 中间的大数字：点一下进入直接输入（一位小数）
+    let num_rect = Rect::from_min_max(
+        Pos2::new(btn_left.max.x + 10.0 * scale, ctrl_y),
+        Pos2::new(btn_right.min.x - 10.0 * scale, ctrl_y + btn),
+    );
+    let num_id = id.with("num");
+    let typing_id = id.with("typing_on");
+    let buf_id = id.with("typing_buf");
+    let fresh_id = id.with("typing_fresh");
+    let mut is_typing = ui.memory(|m| m.data.get_temp::<bool>(typing_id).unwrap_or(false));
+    let mut typed = ui
+        .memory(|m| m.data.get_temp::<String>(buf_id))
+        .unwrap_or_default();
+    // 刚点开数字时缓冲区里是当前值：第一次敲键/退格直接整段替换，像「全选后输入」那样
+    let mut fresh = ui
+        .memory(|m| m.data.get_temp::<bool>(fresh_id).unwrap_or(false));
+    let num_resp = ui.interact(num_rect, num_id, Sense::click());
+    let mut changed = false;
     // 表盘圆心与半径（不裁切整圆）
     let cx = outer_rect.center().x;
-    let cy = outer_rect.min.y + dial_h * 0.5 + 8.0 * scale;
     let r_dots = 104.0 * scale; // 小圆点刻度半径
     let r_hub = 64.0 * scale; // 中心浅灰圆盘半径
     let needle_len = 86.0 * scale;
+    let cy = outer_rect.min.y + 28.0 * scale + r_arc;
     let p = ui.painter();
 
     // 角度 → 屏幕坐标：-30° 在左侧、+30° 在右侧，0° 正上
@@ -978,7 +998,7 @@ pub fn angle_dial(
 
     // 5. 中心浅灰圆盘 + 蓝色指针 + 蓝色中心点
     p.circle_filled(Pos2::new(cx, cy), r_hub, HUB);
-    let a = (*angle as f32).clamp(min as f32, max as f32);
+    let a = (*angle as f32 / 10.0).clamp(min as f32 / 10.0, max as f32 / 10.0);
 
     // 6. 弧面拖拽/点击交互层（相对按下位置逐度移动，不把指针映射到绝对角度，避免卡顿/跳变）
     let dial_rect = Rect::from_min_size(
@@ -987,63 +1007,151 @@ pub fn angle_dial(
     );
     let dial_id = id.with("dial");
     let dial_resp = ui.interact(dial_rect, dial_id, Sense::click_and_drag());
-    let mut changed = false;
-    // 起点记「按下时的指针位置 + 角度」，每帧从起点重算，避免逐帧累加导致越拖越偏
-    if (dial_resp.drag_started() || dial_resp.dragged())
-        && ui.memory(|m| m.data.get_temp::<DialDrag>(dial_id)).is_none()
-    {
-        if let Some(pos) = dial_resp.interact_pointer_pos() {
-            ui.memory_mut(|m| {
-                m.data.insert_temp(
-                    dial_id,
-                    DialDrag {
-                        pos: pos.to_vec2(),
-                        angle: *angle,
-                    },
-                )
+    let was_typing = is_typing;
+    // 输入态：本帧的字符/按键都进缓冲区，回车或点到外面即终止
+    if is_typing {
+        let events = ui.input(|i| i.events.clone());
+        let mut commit = false;
+        let mut cancel = false;
+        for ev in events {
+            match ev {
+                egui::Event::Text(t) => {
+                    if fresh {
+                        typed.clear();
+                        fresh = false;
+                    }
+                    for ch in t.chars() {
+                        if ch.is_ascii_digit() {
+                            if typed.chars().count() < 6 {
+                                typed.push(ch);
+                            }
+                        } else if ch == '.' {
+                            if !typed.contains('.') && typed.chars().count() < 6 {
+                                typed.push('.');
+                            }
+                        } else if ch == '-' && typed.is_empty() {
+                            typed.push('-');
+                        }
+                    }
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    ..
+                } => match key {
+                    egui::Key::Backspace => {
+                        if fresh {
+                            typed.clear();
+                            fresh = false;
+                        } else {
+                            typed.pop();
+                        }
+                    }
+                    egui::Key::Enter => commit = true,
+                    egui::Key::Escape => cancel = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if ui.input(|i| i.pointer.any_click()) {
+            let inside = ui.input(|i| {
+                i.pointer
+                    .hover_pos()
+                    .map(|p| num_rect.contains(p))
+                    .unwrap_or(false)
             });
+            if !inside {
+                commit = true;
+            }
+        }
+        if cancel {
+            is_typing = false;
+            typed.clear();
+            fresh = false;
+        } else if commit {
+            if let Ok(v) = typed.trim().parse::<f32>() {
+                let next = (v * 10.0).round().clamp(min as f32, max as f32) as i32;
+                if next != *angle {
+                    *angle = next;
+                    changed = true;
+                }
+            }
+            is_typing = false;
+            typed.clear();
+            fresh = false;
         }
     }
-    if dial_resp.dragged() {
-        if let (Some(st), Some(pos)) = (
-            ui.memory(|m| m.data.get_temp::<DialDrag>(dial_id)),
-            dial_resp.interact_pointer_pos(),
-        ) {
-            let px_per_deg = (r_arc * std::f32::consts::FRAC_PI_6 / 60.0).max(1.0);
-            let delta = (pos.x - st.pos.x) / px_per_deg;
-            let next = (st.angle as f32 + delta)
-                .round()
-                .clamp(min as f32, max as f32) as i32;
-            if next != *angle {
-                *angle = next;
-                changed = true;
+    if !is_typing && num_resp.clicked() {
+        is_typing = true;
+        fresh = true;
+        typed = if *angle % 10 == 0 {
+            format!("{}", *angle / 10)
+        } else {
+            format!("{:.1}", *angle as f32 / 10.0)
+        };
+    }
+
+    if !was_typing {
+        // 起点记「按下时的指针位置 + 角度」，每帧从起点重算，避免逐帧累加导致越拖越偏
+        if (dial_resp.drag_started() || dial_resp.dragged())
+            && ui.memory(|m| m.data.get_temp::<DialDrag>(dial_id)).is_none()
+        {
+            if let Some(pos) = dial_resp.interact_pointer_pos() {
+                ui.memory_mut(|m| {
+                    m.data.insert_temp(
+                        dial_id,
+                        DialDrag {
+                            pos: pos.to_vec2(),
+                            angle: *angle,
+                        },
+                    )
+                });
             }
         }
-    } else if dial_resp.clicked() {
-        if let Some(pos) = dial_resp.interact_pointer_pos() {
-            let dx = pos.x - cx;
-            let dy = -(pos.y - cy);
-            let deg = dy.atan2(dx).to_degrees();
-            let clamped = deg.round().clamp(min as f32, max as f32) as i32;
-            if clamped != *angle {
-                *angle = clamped;
-                changed = true;
+        if dial_resp.dragged() {
+            if let (Some(st), Some(pos)) = (
+                ui.memory(|m| m.data.get_temp::<DialDrag>(dial_id)),
+                dial_resp.interact_pointer_pos(),
+            ) {
+                let px_per_deg = (r_arc * std::f32::consts::FRAC_PI_6 / 60.0).max(1.0);
+                let delta = (pos.x - st.pos.x) / px_per_deg;
+                let next = (st.angle as f32 + delta * 10.0)
+                    .round()
+                    .clamp(min as f32, max as f32) as i32;
+                if next != *angle {
+                    *angle = next;
+                    changed = true;
+                }
             }
+        } else if dial_resp.clicked() {
+            if let Some(pos) = dial_resp.interact_pointer_pos() {
+                let dx = pos.x - cx;
+                let dy = -(pos.y - cy);
+                let deg = dy.atan2(dx).to_degrees();
+                let clamped = (deg * 10.0).round().clamp(min as f32, max as f32) as i32;
+                if clamped != *angle {
+                    *angle = clamped;
+                    changed = true;
+                }
+            }
+        }
+        // ◀ ▶ 每次 0.1°：一次点击只走一格，长按也不会跳两格
+        if left_resp.clicked() && *angle > min {
+            *angle -= 1;
+            changed = true;
+        }
+        if right_resp.clicked() && *angle < max {
+            *angle += 1;
+            changed = true;
         }
     }
     if dial_resp.drag_stopped() {
         ui.memory_mut(|m| m.data.remove_temp::<DialDrag>(dial_id));
     }
-    // ◀ ▶ 逐度微调：一次点击只走 1°，长按也不会因为重复判定跳两格
-    if left_resp.clicked() && *angle > min {
-        *angle -= 1;
-        changed = true;
-    }
-    if right_resp.clicked() && *angle < max {
-        *angle += 1;
-        changed = true;
-    }
-    if dial_resp.hovered() || left_resp.hovered() || right_resp.hovered() {
+    if num_resp.hovered() {
+        ui.output_mut(|o| o.cursor_icon = CursorIcon::Text);
+    } else if dial_resp.hovered() || left_resp.hovered() || right_resp.hovered() {
         ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
     }
 
@@ -1105,18 +1213,78 @@ pub fn angle_dial(
         Stroke::NONE,
     ));
 
-    let big = format!("{}°", *angle);
-    let bg = p.layout(
-        big.clone(),
-        FontId::proportional(48.0 * scale),
-        TEXT,
-        f32::INFINITY,
-    );
-    p.galley(
-        Pos2::new(cx - bg.size().x * 0.5, ctrl_y + (btn - bg.size().y) * 0.5),
-        bg,
-        TEXT,
-    );
+    if is_typing {
+        // 输入态：白底圆角框 + 蓝描边 + 闪烁光标，键入 1.1 / -2.5 回车落地
+        p.rect_filled(num_rect, round(10.0 * scale), Color32::WHITE);
+        p.rect_stroke(
+            num_rect,
+            round(10.0 * scale),
+            Stroke::new(1.6 * scale, BLUE),
+        );
+        let shown = if typed.is_empty() {
+            "0".to_owned()
+        } else {
+            typed.clone()
+        };
+        let t = p.layout(
+            shown,
+            FontId::proportional(40.0 * scale),
+            TEXT,
+            f32::INFINITY,
+        );
+        let sz = t.size();
+        let tpos = Pos2::new(
+            num_rect.center().x - sz.x * 0.5,
+            num_rect.center().y - sz.y * 0.5,
+        );
+        p.galley(tpos, t, TEXT);
+        if (ui.input(|i| i.time) * 1.8) as i64 % 2 == 0 {
+            let x = tpos.x + sz.x + 3.0 * scale;
+            p.line_segment(
+                [
+                    Pos2::new(x, num_rect.center().y - sz.y * 0.30),
+                    Pos2::new(x, num_rect.center().y + sz.y * 0.30),
+                ],
+                Stroke::new(2.0 * scale, BLUE),
+            );
+        }
+        let hint = p.layout(
+            "回车确认 · Esc 取消".to_owned(),
+            FontId::proportional(10.5 * scale),
+            FAINT,
+            f32::INFINITY,
+        );
+        let hs = hint.size();
+        p.galley(
+            Pos2::new(
+                num_rect.center().x - hs.x * 0.5,
+                num_rect.min.y - hs.y - 6.0 * scale,
+            ),
+            hint,
+            FAINT,
+        );
+    } else {
+        if num_resp.hovered() {
+            p.rect_filled(num_rect, round(10.0 * scale), BLUE_SOFT);
+        }
+        let big = format!("{:.1}°", *angle as f32 / 10.0);
+        let bg = p.layout(
+            big,
+            FontId::proportional(48.0 * scale),
+            TEXT,
+            f32::INFINITY,
+        );
+        p.galley(
+            Pos2::new(cx - bg.size().x * 0.5, ctrl_y + (btn - bg.size().y) * 0.5),
+            bg,
+            TEXT,
+        );
+    }
+    ui.memory_mut(|m| {
+        m.data.insert_temp(typing_id, is_typing);
+        m.data.insert_temp(buf_id, typed.clone());
+        m.data.insert_temp(fresh_id, fresh);
+    });
     let mut resp = outer_resp;
     if changed {
         resp.mark_changed();

@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.21";
+pub const APP_VERSION: &str = "1.0.23";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -77,6 +77,12 @@ pub struct App {
     pub dpi_independent: bool,
     /// 概览页三张数字卡：正在就地改值的那一张（点击数字进入，点空白/Esc 收起）
     pub ov_edit: Option<usize>,
+    /// 自己存的预设方案（先去掉写死的 4 个，改成用户增删）
+    pub presets: Vec<crate::presets::UserPreset>,
+    /// 预设命名/改名中：(要改的下标 None=新建, 输入框内容, 首键整段替换)
+    pub preset_name: Option<(Option<usize>, String, bool)>,
+    /// 预设删除二次确认：(下标, 计时起点)
+    pub preset_del: Option<(usize, f64)>,
     pub remap_key: usize,
     pub remap_mode: usize,
     pub remap_tab: usize,
@@ -170,6 +176,14 @@ impl App {
             .and_then(|i| args.get(i + 1))
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| *n < 3);
+        // 截图自检用：--preset-new 直接展开「保存为方案」输入行，--preset-del N 直接进删除确认态
+        let preset_new = args.iter().any(|a| a == "--preset-new");
+        let preset_del = args
+            .iter()
+            .position(|a| a == "--preset-del")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<usize>().ok())
+            .map(|n| (n, f64::INFINITY));
         let selftest = args
             .iter()
             .position(|a| a == "--tray-selftest")
@@ -195,6 +209,13 @@ impl App {
             dpi_sel: 0,
             dpi_independent: false,
             ov_edit,
+            presets: crate::presets::load(),
+            preset_name: if preset_new {
+                Some((None, String::new(), true))
+            } else {
+                None
+            },
+            preset_del,
             remap_key: 0,
             remap_mode: rmode,
             remap_tab: rtab.min(2),

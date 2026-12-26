@@ -261,7 +261,7 @@ impl Snap {
 }
 
 /// 可编辑设置（UI 侧的草稿）
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     pub slots: Vec<DpiSlot>,
     pub active_index: usize,
@@ -271,7 +271,8 @@ pub struct Settings {
     pub motion_sync: bool,
     pub linear_correction: bool,
     pub ripple_correction: bool,
-    pub sensor_angle: i32,
+    /// 传感器角度，单位 0.1°（固件寄存器是整度，写入时四舍五入到最近的整度）。
+    pub sensor_angle_x10: i32,
     pub glass_mode: bool,
     pub debounce_raw: u8,
     pub lift_delay_raw: u8,
@@ -295,7 +296,7 @@ impl Default for Settings {
             motion_sync: false,
             linear_correction: false,
             ripple_correction: false,
-            sensor_angle: 0,
+            sensor_angle_x10: 0,
             glass_mode: false,
             debounce_raw: 4,
             lift_delay_raw: 2,
@@ -308,6 +309,37 @@ impl Default for Settings {
             perf_mode: None,
         }
     }
+}
+
+/// 角度按 0.1° 存，但固件只有整度：比较时按整度对齐，
+/// 否则 1.1° 与板载 1° 每帧都被判成「有改动」，会一直自动下发。
+impl PartialEq for Settings {
+    fn eq(&self, o: &Self) -> bool {
+        self.slots == o.slots
+            && self.active_index == o.active_index
+            && self.polling_hz == o.polling_hz
+            && self.key_scan_hz == o.key_scan_hz
+            && self.lod_code == o.lod_code
+            && self.motion_sync == o.motion_sync
+            && self.linear_correction == o.linear_correction
+            && self.ripple_correction == o.ripple_correction
+            && angle_deg(self.sensor_angle_x10) == angle_deg(o.sensor_angle_x10)
+            && self.glass_mode == o.glass_mode
+            && self.debounce_raw == o.debounce_raw
+            && self.lift_delay_raw == o.lift_delay_raw
+            && self.sleep_minutes == o.sleep_minutes
+            && self.rf_strength == o.rf_strength
+            && self.rf_protocol == o.rf_protocol
+            && self.low_battery_warn == o.low_battery_warn
+            && self.performance_blob == o.performance_blob
+            && self.active_group == o.active_group
+            && self.perf_mode == o.perf_mode
+    }
+}
+
+/// 0.1° → 固件整度（四舍五入，正负对称）
+pub fn angle_deg(x10: i32) -> i32 {
+    (x10 as f32 / 10.0).round() as i32
 }
 
 impl Settings {
@@ -325,7 +357,7 @@ impl Settings {
             motion_sync: s.motion_sync != 0,
             linear_correction: (s.linear_ripple & 0x01) == 0,
             ripple_correction: (s.linear_ripple & 0x02) == 0,
-            sensor_angle: s.sensor_angle as i8 as i32,
+            sensor_angle_x10: s.sensor_angle as i8 as i32 * 10,
             glass_mode: s.glass_mode != 0,
             debounce_raw: s.debounce_raw,
             lift_delay_raw: s.lift_delay_raw,
@@ -373,8 +405,8 @@ impl Settings {
         if hz_to_polling(self.polling_hz) == 0 {
             return Err("不支持的回报率".into());
         }
-        if !(-128..=127).contains(&self.sensor_angle) {
-            return Err("传感器角度须在 -128..127".into());
+        if !(-300..=300).contains(&self.sensor_angle_x10) {
+            return Err("传感器角度须在 -30.0°..30.0°".into());
         }
         if self.sleep_minutes != 0xFF && !(2..=120).contains(&self.sleep_minutes) {
             return Err("休眠时间须为 2~120 分钟，或 255 表示永不".into());
@@ -430,7 +462,7 @@ impl Settings {
         if self.correction_bits() != base.linear_ripple {
             out.push((0xC3, vec![self.correction_bits()]));
         }
-        let ang = self.sensor_angle as i8 as u8;
+        let ang = (self.sensor_angle_x10 as f32 / 10.0).round() as i8 as u8;
         if ang != base.sensor_angle {
             out.push((0xC4, vec![ang]));
         }
@@ -492,74 +524,8 @@ impl Settings {
     }
 }
 
-// ---------------------------------------------------------------- 预设
-pub struct Preset {
-    pub name: &'static str,
-    pub note: &'static str,
-    pub settings: fn() -> Settings,
-}
-
-pub fn preset_precision() -> Settings {
-    Settings {
-        slots: vec![DpiSlot { x: 800, y: 800 }],
-        active_index: 0,
-        polling_hz: 2000,
-        key_scan_hz: 4000,
-        lod_code: 1,
-        motion_sync: false,
-        linear_correction: false,
-        ripple_correction: false,
-        sensor_angle: 0,
-        glass_mode: false,
-        debounce_raw: 2,
-        lift_delay_raw: 2,
-        sleep_minutes: 0xFF,
-        rf_strength: 1,
-        rf_protocol: 0,
-        low_battery_warn: true,
-        performance_blob: [0, 0, 1, 4, 4, 4, 3],
-        active_group: 1,
-        perf_mode: Some(PerfMode::Supercore),
-    }
-}
-
-pub fn preset_balanced() -> Settings {
-    Settings {
-        slots: vec![
-            DpiSlot { x: 800, y: 800 },
-            DpiSlot { x: 1600, y: 1600 },
-            DpiSlot { x: 3200, y: 3200 },
-        ],
-        active_index: 1,
-        polling_hz: 1000,
-        key_scan_hz: 2000,
-        lod_code: 2,
-        motion_sync: false,
-        linear_correction: false,
-        ripple_correction: false,
-        debounce_raw: 4,
-        ..Settings::default()
-    }
-}
-
-pub fn preset_fast() -> Settings {
-    Settings {
-        slots: vec![
-            DpiSlot { x: 800, y: 800 },
-            DpiSlot { x: 1600, y: 1600 },
-            DpiSlot { x: 3200, y: 3200 },
-            DpiSlot { x: 6400, y: 6400 },
-        ],
-        active_index: 1,
-        polling_hz: 1000,
-        key_scan_hz: 1000,
-        lod_code: 3,
-        motion_sync: true,
-        debounce_raw: 6,
-        ..Settings::default()
-    }
-}
-
+// ---------------------------------------------------------------- 出厂默认
+/// 「鼠标设置」页的「恢复默认」用；不再作为预设方案出现在概览里。
 pub fn preset_official() -> Settings {
     Settings {
         slots: vec![
@@ -579,25 +545,45 @@ pub fn preset_official() -> Settings {
     }
 }
 
-pub const PRESETS: [Preset; 4] = [
-    Preset {
-        name: "精度优先",
-        note: "单档 800 DPI · 2000Hz",
-        settings: preset_precision,
-    },
-    Preset {
-        name: "均衡",
-        note: "800 / 1600 / 3200 · 1000Hz",
-        settings: preset_balanced,
-    },
-    Preset {
-        name: "快速甩枪",
-        note: "6400 上限 · 移动同步开",
-        settings: preset_fast,
-    },
-    Preset {
-        name: "官方默认",
-        note: "4 档 · 30 分钟休眠",
-        settings: preset_official,
-    },
-];
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn angle_write(s: &Settings) -> Option<Vec<u8>> {
+        s.build_updates(&Snap::default())
+            .into_iter()
+            .find(|(addr, _)| *addr == 0xC4)
+            .map(|(_, data)| data)
+    }
+
+    #[test]
+    fn angle_tenths_round_to_whole_degrees() {
+        let mut s = Settings::default();
+        s.sensor_angle_x10 = 14;
+        assert_eq!(angle_write(&s), Some(vec![1u8]), "1.4° 写入 1°");
+        s.sensor_angle_x10 = 11;
+        assert_eq!(angle_deg(s.sensor_angle_x10), 1);
+        assert_eq!(angle_write(&s), Some(vec![1u8]), "1.1° 写入 1°");
+        s.sensor_angle_x10 = 16;
+        assert_eq!(angle_write(&s), Some(vec![2u8]));
+        s.sensor_angle_x10 = -16;
+        assert_eq!(angle_write(&s), Some(vec![(-2i8) as u8]));
+        s.sensor_angle_x10 = -300;
+        assert_eq!(angle_write(&s), Some(vec![(-30i8) as u8]));
+        s.sensor_angle_x10 = 300;
+        assert_eq!(angle_write(&s), Some(vec![30u8]));
+    }
+
+    #[test]
+    fn angle_equality_is_degree_quantised() {
+        let mut a = Settings::default();
+        a.sensor_angle_x10 = 10;
+        let mut b = Settings::default();
+        b.sensor_angle_x10 = 11;
+        assert_eq!(a, b, "1.0° 与 1.1° 写入同一整度，不该判成有改动");
+        b.sensor_angle_x10 = 15;
+        assert_ne!(a, b);
+        b.sensor_angle_x10 = 16;
+        assert_ne!(a, b);
+    }
+}

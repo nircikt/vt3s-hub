@@ -97,33 +97,33 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             card_auto(ui, cw, |ui| {
                 card_head(ui, iw, "传感器角度", "±30° · 板载生效");
                 ui.add_space(10.0);
-                let mut ang = app.edit.sensor_angle;
+                let mut ang = app.edit.sensor_angle_x10;
                 angle_dial(
                     ui,
                     Id::new("angle_dial"),
                     &mut ang,
-                    -30,
-                    30,
+                    -300,
+                    300,
                     iw,
                 );
-                if ang != app.edit.sensor_angle {
-                    app.edit.sensor_angle = ang;
+                if ang != app.edit.sensor_angle_x10 {
+                    app.edit.sensor_angle_x10 = ang;
                     app.mark_dirty();
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if button(ui, "angle_reset", "复位到 0°", Btn::Ghost, 112.0).clicked()
-                        && app.edit.sensor_angle != 0
+                        && app.edit.sensor_angle_x10 != 0
                     {
-                        app.edit.sensor_angle = 0;
+                        app.edit.sensor_angle_x10 = 0;
                         app.mark_dirty();
                     }
-                    tinted(ui, "左右按钮每次 ±1°", FAINT);
+                    tinted(ui, "左右按钮每次 ±0.1° · 点数字可直接输入", FAINT);
                 });
                 ui.add_space(18.0);
                 para(
                     ui,
-                    "不是 UI 装饰：角度是协议里真实存在的参数，写入后鼠标的光学坐标系整体旋转，用来补偿握持偏斜。",
+                    "不是 UI 装饰：角度是协议里真实存在的参数，写入后鼠标的光学坐标系整体旋转，用来补偿握持偏斜。固件按整度存，0.1° 是微调精度，写入时四舍五入到最近的整度。",
                     f_tiny(),
                     FAINT,
                     iw,

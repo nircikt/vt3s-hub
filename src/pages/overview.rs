@@ -1,10 +1,10 @@
 use crate::anim as anim;
 use crate::app::App;
-use crate::model::{preset_precision, polling_to_hz, MAX_DPI, MIN_DPI, PRESETS};
+use crate::model::{polling_to_hz, MAX_DPI, MIN_DPI};
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{self, Align, FontId, Id, Layout, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Align, Color32, FontId, Id, Layout, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let connected = app.snap.is_some();
@@ -329,68 +329,513 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     });
     ui.add_space(GAP);
 
-    // ---------- 第三行：预设方案
+    // ---------- 第三行：预设方案（写死的 4 个已删，改成自己增删）
     let h3 = 178.0;
     card(ui, Vec2::new(w, h3), |ui| {
         let iw = inner(w);
-        card_head(ui, iw, "预设方案", "一键写入板载");
+        let now = ui.input(|i| i.time);
+        let mut naming = app.preset_name.take();
+        let mut del = app.preset_del.take();
+        if let Some((_, at)) = del {
+            if now - at > 4.0 {
+                del = None;
+            }
+        }
+
+        // 标题行：左标题 + 右计数
+        let (hrow, _) = ui.allocate_exact_size(Vec2::new(iw, 22.0), Sense::hover());
+        {
+            let p = ui.painter();
+            let tg = p.layout(
+                "预设方案".to_string(),
+                FontId::proportional(15.0),
+                TEXT,
+                f32::INFINITY,
+            );
+            p.galley(
+                Pos2::new(hrow.min.x, hrow.center().y - tg.size().y * 0.5),
+                tg,
+                TEXT,
+            );
+            let right = format!(
+                "{}/{} · 自己增删",
+                app.presets.len(),
+                crate::presets::MAX_PRESETS
+            );
+            let rg = p.layout(right, f_tiny(), FAINT, f32::INFINITY);
+            p.galley(
+                Pos2::new(hrow.max.x - rg.size().x, hrow.center().y - rg.size().y * 0.5),
+                rg,
+                FAINT,
+            );
+        }
         ui.add_space(2.0);
         para(
             ui,
-            "点一下把整组参数灌进编辑区，随即自动写入板载。写入前会逐项与当前板载值比对，只写差异。",
+            "点一下把整组参数写进板载（只写差异）；＋ 把当前参数存成方案 · 改 重命名 · × 删除。",
             f_tiny(),
             FAINT,
             iw,
         );
         ui.add_space(12.0);
-        let n = PRESETS.len() as f32;
-        let tile_w = ((iw - GAP * (n - 1.0)) / n).floor();
+
         let tile_h = 74.0;
         let (row, _) = ui.allocate_exact_size(Vec2::new(iw, tile_h), Sense::hover());
-        for (i, preset) in PRESETS.iter().enumerate() {
-            let r = Rect::from_min_size(
-                Pos2::new(row.min.x + (tile_w + GAP) * i as f32, row.min.y),
-                Vec2::new(tile_w, tile_h),
-            );
-            let resp = ui.interact(r, egui::Id::new(("preset", i)), Sense::click());
-            if resp.hovered() {
-                ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+
+        if let Some((idx, buf, _)) = naming.as_mut() {
+            // 命名 / 改名：整行换成输入框
+            if let Some(ok) = preset_name_row(ui, row, *idx, buf) {
+                if ok {
+                    if let Some(name) = crate::presets::clean_name(buf) {
+                        match *idx {
+                            Some(i) if i < app.presets.len() => {
+                                app.presets[i].name = name.clone();
+                                crate::presets::save(&app.presets);
+                                app.toast(format!("已改名为「{}」", name), now);
+                            }
+                            _ => {
+                                if app.presets.len() < crate::presets::MAX_PRESETS {
+                                    app.presets.push(crate::presets::UserPreset {
+                                        name: name.clone(),
+                                        settings: app.edit.clone(),
+                                    });
+                                    crate::presets::save(&app.presets);
+                                    app.toast(
+                                        format!("已把当前参数存成「{}」", name),
+                                        now,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                naming = None;
             }
-            let p = ui.painter();
-            let hot = crate::anim::ease_on(ui, resp.id.with("hot"), resp.hovered(), 0.045);
-            let lift = crate::anim::press_scale(ui, resp.id.with("press"), &resp, 0.985);
-            p.rect(
-                Rect::from_center_size(r.center(), r.size() * lift),
-                round(R_SM + 2.0),
-                crate::anim::mix(PANEL, PANEL_RAISED, hot),
-                egui::Stroke {
-                    width: 1.0,
-                    color: crate::anim::mix(BORDER_SOFT, BORDER, hot),
-                },
-            );
-            let tag = p.layout(format!("P{:02}", i + 1), f_tiny(), FAINT, f32::INFINITY);
-            p.galley(Pos2::new(r.min.x + 14.0, r.min.y + 12.0), tag, FAINT);
-            let name = p.layout(
-                preset.name.to_string(),
-                egui::FontId::proportional(15.0),
-                TEXT,
-                f32::INFINITY,
-            );
-            p.galley(Pos2::new(r.min.x + 14.0, r.min.y + 28.0), name, TEXT);
-            let note_g = p.layout(preset.note.to_string(), f_tiny(), MUTED, tile_w - 24.0);
-            p.galley(Pos2::new(r.min.x + 14.0, r.min.y + 50.0), note_g, MUTED);
-            if resp.clicked() {
-                app.edit = (preset.settings)();
-                app.dpi_sel = app.edit.active_index;
-                app.mark_dirty();
-                let name = preset.name.to_string();
-                let now = ui.input(|i| i.time);
-                app.toast(format!("已载入「{}」预设并写入板载", name), now);
+        } else {
+            let total = app.presets.len();
+            let tiles: Vec<(String, String)> = app
+                .presets
+                .iter()
+                .map(|p| (p.name.clone(), preset_note(&p.settings)))
+                .collect();
+            let mut action: Option<PresetAct> = None;
+            if total == 0 {
+                // 空状态：一整条虚线区，点一下存方案
+                let r = Rect::from_min_size(row.min, Vec2::new(iw, tile_h));
+                let resp = ui.interact(r, Id::new("preset_empty"), Sense::click());
+                if resp.hovered() {
+                    ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                }
+                let hot = crate::anim::ease_on(ui, resp.id.with("hot"), resp.hovered(), 0.045);
+                let p = ui.painter();
+                p.rect(
+                    r,
+                    round(R_SM + 2.0),
+                    crate::anim::mix(PANEL_RAISED, PANEL, hot),
+                    Stroke {
+                        width: 1.0,
+                        color: crate::anim::mix(BORDER, ACCENT, hot * 0.35),
+                    },
+                );
+                let t1 = p.layout(
+                    "＋ 把当前这组参数存成方案".to_string(),
+                    FontId::proportional(14.5),
+                    TEXT,
+                    f32::INFINITY,
+                );
+                p.galley(
+                    Pos2::new(r.center().x - t1.size().x * 0.5, r.center().y - 20.0),
+                    t1,
+                    TEXT,
+                );
+                let t2 = p.layout(
+                    "出厂预设已经删了，这里只放你自己调好、自己命名的方案".to_string(),
+                    f_tiny(),
+                    FAINT,
+                    f32::INFINITY,
+                );
+                p.galley(
+                    Pos2::new(r.center().x - t2.size().x * 0.5, r.center().y + 2.0),
+                    t2,
+                    FAINT,
+                );
+                if resp.clicked() {
+                    naming = Some((None, String::new(), true));
+                }
+            } else {
+                let cols = 4.0;
+                let tile_w = ((iw - GAP * (cols - 1.0)) / cols).floor();
+                for (i, (name, note)) in tiles.iter().enumerate() {
+                    let r = Rect::from_min_size(
+                        Pos2::new(row.min.x + (tile_w + GAP) * i as f32, row.min.y),
+                        Vec2::new(tile_w, tile_h),
+                    );
+                    let resp = ui.interact(r, Id::new(("preset", i)), Sense::click());
+                    if resp.hovered() {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                    }
+                    let hot = crate::anim::ease_on(ui, resp.id.with("hot"), resp.hovered(), 0.045);
+                    let lift = crate::anim::press_scale(ui, resp.id.with("press"), &resp, 0.985);
+                    let confirming = matches!(del, Some((d, _)) if d == i);
+                    let xr = Rect::from_min_size(
+                        Pos2::new(r.max.x - 27.0, r.min.y + 6.0),
+                        Vec2::splat(19.0),
+                    );
+                    let rr = Rect::from_min_size(
+                        Pos2::new(r.max.x - 48.0, r.min.y + 6.0),
+                        Vec2::splat(19.0),
+                    );
+                    let x_hot = ui.rect_contains_pointer(xr);
+                    let r_hot = ui.rect_contains_pointer(rr) && !x_hot;
+                    let p = ui.painter();
+                    let fill = crate::anim::mix(PANEL, PANEL_RAISED, hot);
+                    p.rect(
+                        Rect::from_center_size(r.center(), r.size() * lift),
+                        round(R_SM + 2.0),
+                        if confirming {
+                            crate::anim::mix(fill, BAD, 0.05)
+                        } else {
+                            fill
+                        },
+                        Stroke {
+                            width: if confirming { 1.2 } else { 1.0 },
+                            color: if confirming {
+                                BAD
+                            } else {
+                                crate::anim::mix(BORDER_SOFT, BORDER, hot)
+                            },
+                        },
+                    );
+                    let tag = p.layout(format!("P{:02}", i + 1), f_tiny(), FAINT, f32::INFINITY);
+                    p.galley(Pos2::new(r.min.x + 14.0, r.min.y + 9.0), tag, FAINT);
+                    if confirming || x_hot {
+                        p.circle_filled(
+                            xr.center(),
+                            9.5,
+                            if confirming {
+                                BAD
+                            } else {
+                                crate::anim::mix(PANEL, BAD, 0.10)
+                            },
+                        );
+                    }
+                    let xcolor = if confirming {
+                        Color32::WHITE
+                    } else if x_hot {
+                        BAD
+                    } else {
+                        FAINT
+                    };
+                    let xg = p.layout("×".to_string(), FontId::proportional(15.0), xcolor, f32::INFINITY);
+                    p.galley(
+                        Pos2::new(
+                            xr.center().x - xg.size().x * 0.5,
+                            xr.center().y - xg.size().y * 0.5,
+                        ),
+                        xg,
+                        xcolor,
+                    );
+                    if r_hot || confirming {
+                        p.circle_filled(
+                            rr.center(),
+                            9.5,
+                            if confirming {
+                                crate::anim::mix(PANEL, BORDER, 0.5)
+                            } else {
+                                crate::anim::mix(PANEL, ACCENT, 0.08)
+                            },
+                        );
+                    }
+                    let rcolor = if confirming {
+                        MUTED
+                    } else if r_hot {
+                        TEXT
+                    } else {
+                        FAINT
+                    };
+                    let rg = p.layout("改".to_string(), FontId::proportional(11.5), rcolor, f32::INFINITY);
+                    p.galley(
+                        Pos2::new(
+                            rr.center().x - rg.size().x * 0.5,
+                            rr.center().y - rg.size().y * 0.5,
+                        ),
+                        rg,
+                        rcolor,
+                    );
+                    let nm = p.layout(
+                        clip_name(name, 9),
+                        FontId::proportional(14.5),
+                        TEXT,
+                        f32::INFINITY,
+                    );
+                    p.galley(Pos2::new(r.min.x + 14.0, r.min.y + 27.0), nm, TEXT);
+                    if confirming {
+                        let warn = p.layout("再点 × 删除".to_string(), f_tiny(), BAD, f32::INFINITY);
+                        p.galley(Pos2::new(r.min.x + 14.0, r.min.y + 51.0), warn, BAD);
+                    } else {
+                        let ng = p.layout(note.clone(), f_tiny(), MUTED, tile_w - 24.0);
+                        p.galley(Pos2::new(r.min.x + 14.0, r.min.y + 50.0), ng, MUTED);
+                    }
+                    let click = resp.interact_pointer_pos().filter(|_| resp.clicked());
+                    let on_x = click.map(|pos| xr.contains(pos)).unwrap_or(false);
+                    let on_r = click.map(|pos| rr.contains(pos)).unwrap_or(false);
+                    if resp.clicked() {
+                        if on_x {
+                            if confirming {
+                                action = Some(PresetAct::Delete(i));
+                            } else {
+                                del = Some((i, now));
+                            }
+                        } else if on_r {
+                            action = Some(PresetAct::Rename(i));
+                        } else if confirming {
+                            del = None;
+                        } else {
+                            action = Some(PresetAct::Apply(i));
+                        }
+                    }
+                }
+                if total < crate::presets::MAX_PRESETS {
+                    let r = Rect::from_min_size(
+                        Pos2::new(row.min.x + (tile_w + GAP) * total as f32, row.min.y),
+                        Vec2::new(tile_w, tile_h),
+                    );
+                    let resp = ui.interact(r, Id::new("preset_add"), Sense::click());
+                    if resp.hovered() {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                    }
+                    let hot = crate::anim::ease_on(ui, resp.id.with("hot"), resp.hovered(), 0.05);
+                    let p = ui.painter();
+                    p.rect(
+                        r,
+                        round(R_SM + 2.0),
+                        crate::anim::mix(PANEL, ACCENT_SOFT, hot),
+                        Stroke {
+                            width: 1.0,
+                            color: crate::anim::mix(BORDER_SOFT, ACCENT, hot * 0.45),
+                        },
+                    );
+                    let g = p.layout(
+                        "＋ 保存当前方案".to_string(),
+                        FontId::proportional(14.5),
+                        TEXT,
+                        f32::INFINITY,
+                    );
+                    p.galley(
+                        Pos2::new(r.center().x - g.size().x * 0.5, r.center().y - 18.0),
+                        g,
+                        TEXT,
+                    );
+                    let s = p.layout(
+                        "把现在这组参数存下来".to_string(),
+                        f_tiny(),
+                        FAINT,
+                        f32::INFINITY,
+                    );
+                    p.galley(
+                        Pos2::new(r.center().x - s.size().x * 0.5, r.center().y + 4.0),
+                        s,
+                        FAINT,
+                    );
+                    if resp.clicked() {
+                        action = Some(PresetAct::New);
+                    }
+                }
+            }
+
+            match action {
+                Some(PresetAct::Apply(i)) => {
+                    if i < app.presets.len() {
+                        let settings = app.presets[i].settings.clone();
+                        let name = app.presets[i].name.clone();
+                        app.edit = settings;
+                        app.dpi_sel = app
+                            .edit
+                            .active_index
+                            .min(app.edit.slots.len().saturating_sub(1));
+                        app.mark_dirty();
+                        app.toast(format!("已载入「{}」并写入板载", name), now);
+                    }
+                    del = None;
+                }
+                Some(PresetAct::Delete(i)) => {
+                    if i < app.presets.len() {
+                        let p = app.presets.remove(i);
+                        crate::presets::save(&app.presets);
+                        app.toast(format!("已删除「{}」", p.name), now);
+                    }
+                    del = None;
+                }
+                Some(PresetAct::Rename(i)) => {
+                    if let Some(p) = app.presets.get(i) {
+                        naming = Some((Some(i), p.name.clone(), false));
+                    }
+                }
+                Some(PresetAct::New) => {
+                    naming = Some((None, String::new(), true));
+                }
+                None => {}
             }
         }
-    });
 
-    let _ = preset_precision;
+        app.preset_name = naming;
+        app.preset_del = del;
+    });
+}
+
+#[derive(Clone, Copy)]
+enum PresetAct {
+    Apply(usize),
+    Delete(usize),
+    Rename(usize),
+    New,
+}
+
+fn preset_note(s: &crate::model::Settings) -> String {
+    let dpi = s
+        .slots
+        .get(s.active_index)
+        .or_else(|| s.slots.first())
+        .map(|d| d.x)
+        .unwrap_or(0);
+    if s.slots.len() <= 1 {
+        format!("单档 {} DPI · {}Hz", dpi, s.polling_hz)
+    } else {
+        format!("{} 档 · {} DPI · {}Hz", s.slots.len(), dpi, s.polling_hz)
+    }
+}
+
+fn clip_name(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        name.to_string()
+    } else {
+        format!(
+            "{}…",
+            name.chars().take(max.saturating_sub(1)).collect::<String>()
+        )
+    }
+}
+
+fn pill(p: &egui::Painter, rect: Rect, text: &str, fill: Color32, fg: Color32) {
+    p.rect_filled(rect, round(R_XS), fill);
+    let g = p.layout(
+        text.to_string(),
+        FontId::proportional(13.5),
+        fg,
+        f32::INFINITY,
+    );
+    p.galley(
+        Pos2::new(
+            rect.center().x - g.size().x * 0.5,
+            rect.center().y - g.size().y * 0.5,
+        ),
+        g,
+        fg,
+    );
+}
+
+/// 预设命名 / 改名那一行：输入框 + 保存/取消。返回 Some(true)=保存，Some(false)=取消。
+fn preset_name_row(
+    ui: &mut Ui,
+    row: Rect,
+    idx: Option<usize>,
+    buf: &mut String,
+) -> Option<bool> {
+    let p = ui.painter();
+    p.rect(row, round(R_SM + 2.0), PANEL_RAISED, Stroke::NONE);
+    let label = p.layout(
+        if idx.is_some() {
+            "重命名方案"
+        } else {
+            "保存为方案"
+        }
+        .to_string(),
+        f_tiny(),
+        FAINT,
+        f32::INFINITY,
+    );
+    p.galley(Pos2::new(row.min.x + 16.0, row.min.y + 11.0), label, FAINT);
+    let tip = p.layout("回车保存 · Esc 取消".to_string(), f_tiny(), FAINT, f32::INFINITY);
+    p.galley(
+        Pos2::new(row.max.x - 16.0 - tip.size().x, row.min.y + 11.0),
+        tip,
+        FAINT,
+    );
+
+    let btn_w = 76.0;
+    let right = row.max.x - 16.0;
+    let cancel_r = Rect::from_min_size(
+        Pos2::new(right - btn_w, row.min.y + 32.0),
+        Vec2::new(btn_w, 32.0),
+    );
+    let save_r = Rect::from_min_size(
+        Pos2::new(right - btn_w * 2.0 - 10.0, row.min.y + 32.0),
+        Vec2::new(btn_w, 32.0),
+    );
+    let box_rect = Rect::from_min_max(
+        Pos2::new(row.min.x + 16.0, row.min.y + 32.0),
+        Pos2::new(save_r.min.x - 12.0, row.min.y + 64.0),
+    );
+    p.rect(
+        box_rect,
+        round(R_XS),
+        PANEL,
+        Stroke {
+            width: 1.0,
+            color: ACCENT,
+        },
+    );
+
+    let id = Id::new("preset_name_edit");
+    ui.memory_mut(|m| m.request_focus(id));
+    ui.put(
+        box_rect,
+        egui::TextEdit::singleline(buf)
+            .id(id)
+            .frame(false)
+            .font(FontId::proportional(14.5))
+            .text_color(TEXT)
+            .char_limit(crate::presets::MAX_NAME)
+            .hint_text(
+                egui::RichText::new("给方案起个名字")
+                    .color(FAINT)
+                    .size(13.0),
+            )
+            .margin(Vec2::new(11.0, 7.0)),
+    );
+
+    let save_resp = ui.interact(save_r, Id::new("preset_name_save"), Sense::click());
+    let cancel_resp = ui.interact(cancel_r, Id::new("preset_name_cancel"), Sense::click());
+    for r in [save_r, cancel_r] {
+        if ui.rect_contains_pointer(r) {
+            ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+        }
+    }
+    let p = ui.painter();
+    pill(
+        p,
+        save_r,
+        "保存",
+        if save_resp.hovered() { ACCENT_STRONG } else { ACCENT },
+        Color32::WHITE,
+    );
+    pill(
+        p,
+        cancel_r,
+        "取消",
+        if cancel_resp.hovered() { BORDER } else { PANEL },
+        TEXT,
+    );
+
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if cancel_resp.clicked() || esc {
+        return Some(false);
+    }
+    if (save_resp.clicked() || enter) && crate::presets::clean_name(buf).is_some() {
+        return Some(true);
+    }
+    None
 }
 
 const POLL_HZ: [u16; 4] = [1000, 2000, 4000, 8000];

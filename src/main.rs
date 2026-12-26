@@ -11,6 +11,7 @@ mod hid;
 mod link;
 mod model;
 mod pages;
+mod presets;
 mod single;
 mod sys;
 mod theme;
