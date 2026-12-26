@@ -1,5 +1,5 @@
-//! Windows 系统托盘：常驻官方图标，悬停提示显示鼠标实时电量。
-//! 托盘图标使用与窗口一致的官方 256x256 RGBA 帧；电量文本随设备状态变化更新。
+//! Windows 系统托盘：常驻官方图标，图标右下角直接显示实时电量数字（一眼可见）。
+//! 不依赖悬停提示：64x64 官方鼠标图标 + 深色电量角标（充电中绿色，未知显示 ?）。
 
 use std::sync::Mutex;
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
@@ -14,7 +14,7 @@ pub struct AppTray {
 
 impl AppTray {
     pub fn new(initial_tooltip: &str) -> Option<Self> {
-        let icon = Icon::from_rgba(BASE_ICON.to_vec(), SIZE, SIZE).ok()?;
+        let icon = battery_badge_icon(-1, false)?;
         let tray = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip(initial_tooltip)
@@ -56,49 +56,33 @@ impl AppTray {
     }
 }
 
-/// 在托盘图标右下角叠加电池徽标：深色底、白框与电量数字；未读到电量显示「?」。
-/// 返回 64x64 RGBA 供 `Icon::from_rgba` 使用。
+/// 32x32 托盘图标：左半官方鼠标轮廓，右半大号电量数字（一眼可见，不依赖悬停）。
 pub fn battery_badge_icon(battery: i32, charging: bool) -> Option<Icon> {
     let base = load_base_128();
-    let mut rgba = base;
-    let s = 64i32;
-    let scale = 2i32;
-    let x0 = 66;
-    let y0 = 76;
-    let w = 58;
-    let h = 46;
-    // 深色圆角电池徽标 + 白色细框，压在图标右下角
+    // Windows 托盘实际以 16~32px 显示：必须在 32x32 画布上画满宽度的大数字，
+    // 图标缩到 16px 时仍能直接读出 100 / 85 / ?，不依赖悬停提示。
+    let s = 32i32;
+    let scale = 3i32;
+    // 先将官方鼠标轮廓缩到 32x32 并裁到左侧 16px，把右侧 16px 留给数字
+    let mut small = vec![0u8; (s * s * 4) as usize];
     for y in 0..s {
-        for x in 0..s {
-            let i = ((y * s + x) * 4) as usize;
-            let inside = x >= x0 && x < x0 + w && y >= y0 && y < y0 + h;
-            let dx = (x - x0).min(x0 + w - 1 - x);
-            let dy = (y - y0).min(y0 + h - 1 - y);
-            let r = 8;
-            let rounded = if dx < r && dy < r {
-                (r - dx - 1) * (r - dx - 1) + (r - dy - 1) * (r - dy - 1) <= r * r
-            } else {
-                true
-            };
-            let border = inside && rounded
-                && (dx < 4 || (x0 + w - 1 - x) < 4 || dy < 4 || (y0 + h - 1 - y) < 4);
-            if inside && rounded {
-                if border {
-                    rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
-                } else {
-                    let bg = if charging { [24, 128, 72, 255] } else { [26, 26, 30, 255] };
-                    rgba[i..i + 4].copy_from_slice(&bg);
-                }
-            }
+        for x in 0..(s / 2) {
+            let sx = (x as f32 + 0.5) * 2.0;
+            let sy = (y as f32 + 0.5) * 2.0;
+            let px = sx.floor().clamp(0.0, 127.0) as usize;
+            let py = sy.floor().clamp(0.0, 127.0) as usize;
+            let si = ((py * 128 + px) * 4) as usize;
+            let di = ((y * s + x) * 4) as usize;
+            small[di..di + 4].copy_from_slice(&base[si..si + 4]);
         }
     }
-    // 电池正极小凸起（圆角外）
-    for y in (y0 + 14)..(y0 + 30) {
-        for x in (x0 + w)..(x0 + w + 4) {
-            if x < s && y < s {
-                let i = ((y * s + x) * 4) as usize;
-                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, 255]);
-            }
+    // 深绿色/深灰底：电池数字区铺满右半边
+    let x0 = 16;
+    for y in 0..s {
+        for x in x0..s {
+            let di = ((y * s + x) * 4) as usize;
+            let bg = if charging { [22, 163, 74, 255] } else { [18, 18, 22, 255] };
+            small[di..di + 4].copy_from_slice(&bg);
         }
     }
     let label = if battery >= 0 && battery <= 100 {
@@ -106,8 +90,12 @@ pub fn battery_badge_icon(battery: i32, charging: bool) -> Option<Icon> {
     } else {
         "?".to_string()
     };
-    draw_digits_5x7(&mut rgba, s, &label, x0 + 10, y0 + 15, scale);
-    Icon::from_rgba(rgba, s as u32, s as u32).ok()
+    let ch_w = 5 * scale;
+    let text_w = label.len() as i32 * ch_w;
+    let tx = x0 + (16 - text_w) / 2;
+    let ty = (s - 7 * scale) / 2;
+    draw_digits_5x7(&mut small, s, &label, tx, ty, scale);
+    Icon::from_rgba(small, s as u32, s as u32).ok()
 }
 
 fn load_base_128() -> Vec<u8> {
