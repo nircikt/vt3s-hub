@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.23";
+pub const APP_VERSION: &str = "1.0.24";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -123,6 +123,8 @@ pub struct App {
     /// 自检：--tray-selftest <path>，收进托盘后跑 3 秒，把「隐藏后还画出多少帧」写进报告
     pub selftest: Option<String>,
     pub hide_frames: u32,
+    /// 自检：--toast-probe <文字>，每帧把轻提示重新点亮，方便离屏截图核对位置
+    pub toast_probe: Option<String>,
     /// GitHub Releases 自动更新
     pub updater: crate::update::Updater,
 }
@@ -189,6 +191,11 @@ impl App {
             .position(|a| a == "--tray-selftest")
             .and_then(|i| args.get(i + 1))
             .cloned();
+        let toast_probe = args
+            .iter()
+            .position(|a| a == "--toast-probe")
+            .and_then(|i| args.get(i + 1))
+            .cloned();
 
         let live_seed = link.live();
         if crate::macros::is_enabled() {
@@ -243,6 +250,7 @@ impl App {
             quit: false,
             selftest,
             hide_frames: 0,
+            toast_probe,
             updater: crate::update::Updater::new(),
         };
         // 托盘动作走独立线程：窗口收进托盘后 egui 不出帧，点击恢复/退出不能挂在 UI 循环上
@@ -554,39 +562,15 @@ impl eframe::App for App {
             self.show_log = open;
         }
 
-        // toast
-        if let Some((text, at)) = self.toast.clone() {
+        // 轻提示：只在标题栏中间走一行小字（见 titlebar），不再用底部大黑条盖住页面内容
+        if let Some(text) = self.toast_probe.clone() {
+            self.toast = Some((text, now));
+        }
+        if let Some((_, at)) = self.toast {
             if now - at > 3.2 {
                 self.toast = None;
             } else {
-                let screen = ctx.screen_rect();
-                let galley = ctx.fonts(|f| {
-                    f.layout(
-                        text.clone(),
-                        f_h1(),
-                        Color32::WHITE,
-                        screen.width() - 120.0,
-                    )
-                });
-                let size = galley.size() + Vec2::new(36.0, 20.0);
-                let rect = Rect::from_center_size(
-                    Pos2::new(screen.center().x, screen.max.y - 70.0),
-                    size,
-                );
-                let p = ctx.layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    Id::new("toast"),
-                ));
-                p.rect(rect, round(999.0), TEXT, egui::Stroke::NONE);
-                p.galley(
-                    Pos2::new(
-                        rect.center().x - galley.size().x * 0.5,
-                        rect.center().y - galley.size().y * 0.5,
-                    ),
-                    galley,
-                    Color32::WHITE,
-                );
-                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
             }
         }
 
@@ -864,11 +848,45 @@ impl App {
                     f32::INFINITY,
                 );
                 let name_y = rect.center().y - name.size().y * 0.5 - 0.5;
+                let name_right = name.rect.max.x;
                 ui.painter().galley(
                     Pos2::new(mark.max.x + 8.0, name_y),
                     name,
                     MUTED,
                 );
+
+                // 轻提示：标题栏中间走一行 11.5px 小字，3.2 秒淡出；不遮挡页面内容
+                if let Some((text, at)) = self.toast.clone() {
+                    let now = ctx.input(|i| i.time);
+                    let age = (now - at).max(0.0);
+                    if age <= 3.2 {
+                        let fade = ((3.2 - age) / 0.5).clamp(0.0, 1.0);
+                        let tone = if text.contains("失败")
+                            || text.contains("错误")
+                            || text.contains("无法")
+                            || text.contains("未连接")
+                        {
+                            BAD
+                        } else {
+                            OK
+                        };
+                        let left = name_right + 22.0;
+                        let room = ((rect.max.x - BW * 3.0) - left - 12.0).max(90.0);
+                        let color = alpha(tone, (fade * 255.0).round() as u8);
+                        let galley = ui.painter().layout(
+                            text,
+                            egui::FontId::proportional(11.5),
+                            color,
+                            room,
+                        );
+                        let x = left + (room - galley.size().x).max(0.0) * 0.5;
+                        ui.painter().galley(
+                            Pos2::new(x, rect.center().y - galley.size().y * 0.5 - 0.5),
+                            galley,
+                            color,
+                        );
+                    }
+                }
 
                 // 空白处拖动窗口，双击切换最大化
                 let drag = Rect::from_min_max(
