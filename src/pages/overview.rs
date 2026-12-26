@@ -1,6 +1,6 @@
 use crate::anim as anim;
 use crate::app::App;
-use crate::model::{polling_to_hz, MAX_DPI, MIN_DPI};
+use crate::model::{polling_to_hz, PerfMode, MAX_DPI, MIN_DPI};
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
@@ -42,16 +42,14 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         .as_ref()
         .map(|s| s.fw_version.clone())
         .unwrap_or_default();
-    let (dpi_x, dpi_y) = (live.dpi_x.max(0), live.dpi_y.max(0));
+    let dpi_x = live.dpi_x.max(0);
     let polling = app
         .snap
         .as_ref()
         .map(|s| polling_to_hz(s.polling_code))
         .unwrap_or(0);
     let scan_hz = app.edit.key_scan_hz;
-    let group = app.edit.active_group + 1;
-
-    // ---------- 第一行：电量仪表 + 设备信息
+    // ---------- 第一行：电量仪表 + 性能状态
     let h1 = 326.0;
     cols2(
         ui,
@@ -126,52 +124,46 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         |app, ui, cw| {
             card(ui, Vec2::new(cw, h1), |ui| {
                 let iw = inner(cw);
-                card_head(ui, iw, "设备信息", "只读");
-                ui.add_space(8.0);
-                kv(ui, iw, "型号", "Rapoo VT3S");
-                kv(
+                card_head(ui, iw, "性能状态", "与「性能」页同步");
+                ui.add_space(18.0);
+
+                let mode = PerfMode::from_code(app.edit.performance_blob[0]);
+                para(ui, "性能模式", f_tiny(), MUTED, iw);
+                ui.add_space(5.0);
+                h2(ui, mode.map(PerfMode::name).unwrap_or("—"));
+                ui.add_space(4.0);
+                para(
                     ui,
-                    iw,
-                    "VID : PID",
-                    &format!("24AE : {:04X}", app.link.state.lock().map(|s| s.pid).unwrap_or(0)),
-                );
-                kv(
-                    ui,
-                    iw,
-                    "链路",
-                    if live.connection == "未连接" { "—" } else { &live.connection },
-                );
-                kv(ui, iw, "固件版本", &dash(&fw));
-                kv(ui, iw, "当前配置组", &format!("第 {} 组", group));
-                rule(ui, iw);
-                kv(
-                    ui,
-                    iw,
-                    "当前 DPI",
-                    &if dpi_x > 0 {
-                        format!("{} / {}", dpi_x, dpi_y)
-                    } else {
-                        "—".to_string()
+                    &match mode {
+                        Some(m) => format!("{} · {}", m.en(), m.detail()),
+                        None => "未识别的档位，去「性能」页重新选一次".to_string(),
                     },
-                );
-                kv(
-                    ui,
+                    f_tiny(),
+                    FAINT,
                     iw,
-                    "回报率",
-                    &if polling > 0 {
-                        format!("{} Hz", polling)
-                    } else {
-                        "—".to_string()
-                    },
                 );
-                kv(ui, iw, "按键扫描率", &format!("{} Hz", scan_hz));
+
+                ui.add_space(20.0);
                 rule(ui, iw);
-                kv(
+                ui.add_space(18.0);
+
+                para(ui, "通讯协议", f_tiny(), MUTED, iw);
+                ui.add_space(5.0);
+                para(
                     ui,
+                    if app.edit.rf_protocol == 2 {
+                        "初始协议"
+                    } else {
+                        "高效 turbo"
+                    },
+                    FontId::proportional(16.0),
+                    TEXT,
                     iw,
-                    "板载写入",
-                    if app.dirty { "有未写入修改" } else { "与板载一致" },
                 );
+                ui.add_space(4.0);
+                para(ui, "三组共用 · 切换后立即生效", f_tiny(), FAINT, iw);
+                ui.add_space(14.0);
+                note(ui, iw, "在「性能」页切换；写入板载后立即生效。");
             });
         },
     );
