@@ -1,12 +1,17 @@
-//! Windows 系统托盘：**图标本体就是电量数字**。
+//! Windows 系统托盘：**图标本体就是电量数字**，右键弹原生菜单（打开 / 版本 / 退出）。
 //!
 //! 32x32 输出：圆角深色底 + Segoe UI Bold 大号数字，缩到 16~24px 任务栏仍能直读
 //! 100 / 85 / 7。底色按电量着色（正常深灰、偏低琥珀、告急红、充电绿）。
 //! 只在电量/充电状态变化时重建图标；只走 Shell_NotifyIcon，不向 Explorer 跨进程发消息。
 
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use eframe::egui;
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
 
 /// 超采样画布边长（先按 4 倍画，再盒式缩到 32x32，边缘才不糊）。
@@ -19,19 +24,46 @@ pub struct AppTray {
     last_text: Mutex<String>,
 }
 
+/// 菜单项 id（托盘菜单点击与主线程解耦，靠独立线程转发）
+static OPEN_ID: OnceLock<MenuId> = OnceLock::new();
+static QUIT_ID: OnceLock<MenuId> = OnceLock::new();
+/// 托盘线程请求恢复窗口，主线程每帧消费一次
+static RESTORE: AtomicBool = AtomicBool::new(false);
+
 impl AppTray {
     pub fn new(initial_tooltip: &str) -> Option<Self> {
         let icon = battery_badge_icon(-1, false)?;
+
+        // 右键菜单：与 A HUB / magpie 一致，第一项打开，中间灰色版本号，最后退出
+        let open = MenuItem::new("打开 VT3S HUB", true, None);
+        let version = MenuItem::new(format!("版本 {}", crate::app::APP_VERSION), false, None);
+        let quit = MenuItem::new("退出", true, None);
+        let menu = Menu::new();
+        menu.append_items(&[
+            &open,
+            &PredefinedMenuItem::separator(),
+            &version,
+            &PredefinedMenuItem::separator(),
+            &quit,
+        ])
+        .ok()?;
+
         let tray = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip(initial_tooltip)
+            .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
-            .with_menu_on_right_click(false)
+            .with_menu_on_right_click(true)
             .build()
             .ok()?;
         Some(Self {
             icon: tray,
             last_text: Mutex::new(initial_tooltip.to_string()),
+        })
+        .map(|t| {
+            let _ = OPEN_ID.set(open.id().clone());
+            let _ = QUIT_ID.set(quit.id().clone());
+            t
         })
     }
 
@@ -50,16 +82,75 @@ impl AppTray {
         let _ = self.icon.set_tooltip(Some(text));
     }
 
-    /// 返回本帧托盘点击恢复窗口的请求。
-    pub fn take_activate(&self) -> bool {
-        let rx = TrayIconEvent::receiver();
-        let mut activate = false;
-        while let Ok(event) = rx.try_recv() {
-            if let TrayIconEvent::Click { button: tray_icon::MouseButton::Left, .. } = event {
-                activate = true;
+}
+
+/// 主线程每帧问一次：托盘那边有没有要求把窗口叫回来。
+pub fn take_restore() -> bool {
+    RESTORE.swap(false, Ordering::SeqCst)
+}
+
+/// 托盘动作独立线程：窗口收进托盘后 egui 不再出帧，所以点击/退出都在这里处理，
+/// 直接走 Win32 把窗口显示出来并 request_repaint，不依赖 UI 循环。
+pub fn start_actions(ctx: egui::Context) {
+    std::thread::Builder::new()
+        .name("vt3s-tray".to_string())
+        .spawn(move || loop {
+            let mut open = false;
+            // 菜单点击（阻塞 300ms，避免空转）
+            if let Ok(event) = MenuEvent::receiver().recv_timeout(Duration::from_millis(300)) {
+                if Some(&event.id) == OPEN_ID.get() {
+                    open = true;
+                } else if Some(&event.id) == QUIT_ID.get() {
+                    std::process::exit(0);
+                }
             }
+            while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+                match event {
+                    TrayIconEvent::Click {
+                        button: tray_icon::MouseButton::Left,
+                        ..
+                    }
+                    | TrayIconEvent::DoubleClick { .. } => open = true,
+                    _ => {}
+                }
+            }
+            if open {
+                RESTORE.store(true, Ordering::SeqCst);
+                show_window();
+                ctx.request_repaint();
+            }
+        })
+        .ok();
+}
+
+/// 自检用：过 ms 毫秒后按托盘左键的路径把窗口叫回来。
+pub fn sim_restore_after(ms: u64, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+        RESTORE.store(true, Ordering::SeqCst);
+        show_window();
+        ctx.request_repaint();
+    });
+}
+
+/// 把主窗口显示并置前（窗口被隐藏 / 最小化都适用）。
+fn show_window() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+    }
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+    let title: Vec<u16> = "VT3S HUB\0".encode_utf16().collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
         }
-        activate
     }
 }
 

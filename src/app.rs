@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.19";
+pub const APP_VERSION: &str = "1.0.20";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -110,6 +110,13 @@ pub struct App {
     pub tray: Option<crate::tray::AppTray>,
     #[cfg(windows)]
     pub tray_icon_state: (i32, bool),
+    /// 窗口已收到托盘里（关闭按钮 / Alt+F4 只隐藏，不退出进程）
+    pub hidden: bool,
+    /// 托盘菜单点了「退出」，允许真正的关闭
+    pub quit: bool,
+    /// 自检：--tray-selftest <path>，收进托盘后跑 3 秒，把「隐藏后还画出多少帧」写进报告
+    pub selftest: Option<String>,
+    pub hide_frames: u32,
     /// GitHub Releases 自动更新
     pub updater: crate::update::Updater,
 }
@@ -163,12 +170,17 @@ impl App {
             .and_then(|i| args.get(i + 1))
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|n| *n < 3);
+        let selftest = args
+            .iter()
+            .position(|a| a == "--tray-selftest")
+            .and_then(|i| args.get(i + 1))
+            .cloned();
 
         let live_seed = link.live();
         if crate::macros::is_enabled() {
             crate::macros::start();
         }
-        App {
+        let app = App {
             page,
             link,
             edit: Settings::default(),
@@ -206,8 +218,18 @@ impl App {
             tray: crate::tray::AppTray::new("VT3S HUB · 电量 —"),
             #[cfg(windows)]
             tray_icon_state: (-2, false),
+            hidden: false,
+            quit: false,
+            selftest,
+            hide_frames: 0,
             updater: crate::update::Updater::new(),
+        };
+        // 托盘动作走独立线程：窗口收进托盘后 egui 不出帧，点击恢复/退出不能挂在 UI 循环上
+        #[cfg(windows)]
+        if app.tray.is_some() {
+            crate::tray::start_actions(cc.egui_ctx.clone());
         }
+        app
     }
 
     pub fn toast(&mut self, text: impl Into<String>, now: f64) {
@@ -231,19 +253,21 @@ impl eframe::App for App {
         if self.shot.is_some() {
             self.page = self.shot_page;
         }
+        // 关闭按钮 / Alt+F4 / 任务栏关闭：只收进托盘，进程继续跑；真正退出走托盘右键菜单
+        if !self.quit && self.shot.is_none() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide_to_tray(ctx);
+        }
         let now = ctx.input(|i| i.time);
         self.fps = ctx.input(|i| i.stable_dt).recip().min(240.0);
         self.updater.maybe_auto_check(ctx);
 
-        // 系统托盘：官方图标 + 实时电量；左键点击恢复/聚焦窗口
+        // 系统托盘：官方图标 + 实时电量；左键点击恢复窗口，右键原生菜单里退出。
+        // 隐藏状态下 egui 不出帧，点击/退出由 tray.rs 的独立线程处理，这里只消费「恢复」请求。
         #[cfg(windows)]
         {
-            if let Some(tray) = &self.tray {
-                if tray.take_activate() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
+            if crate::tray::take_restore() {
+                self.restore_window(ctx);
             }
         }
 
@@ -309,8 +333,6 @@ impl eframe::App for App {
         }
         let busy = hw_busy || self.apply_at.is_some();
 
-        self.titlebar(ctx);
-
         // 侧栏
         egui::SidePanel::left("nav")
             .exact_width(SIDEBAR_W)
@@ -332,7 +354,7 @@ impl eframe::App for App {
                         color: BORDER_SOFT,
                     },
                 );
-                self.brand(ui);
+                self.brand(ui, ctx);
                 ui.add_space(18.0);
                 let w = ui.available_width();
                 let mut label = String::from("控制台");
@@ -487,6 +509,9 @@ impl eframe::App for App {
                     });
             });
 
+        // 窗口按钮浮在页面右上角（不再单独占一条标题栏，省掉整条留白）
+        self.caption_buttons(ctx);
+
         // 日志浮层（点顶栏状态可开）
         if self.show_log {
             let log_lines = self
@@ -550,6 +575,35 @@ impl eframe::App for App {
         if self.apply_at.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
+        // 收进托盘后没有鼠标事件驱动，定时醒来轮询托盘菜单；可见时低频唤醒保证托盘点击及时响应
+        if self.hidden {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(900));
+        }
+        // 托盘自检：隐藏后还能不能继续跑帧（决定左键恢复 / 菜单退出会不会失灵）
+        if let Some(path) = self.selftest.clone() {
+            if self.hide_frames == 0 && self.frames > 5 {
+                self.hide_frames = self.frames;
+                self.hide_to_tray(ctx);
+                // 两秒后模拟「托盘左键」：主线程必须能重新出帧并恢复窗口
+                #[cfg(windows)]
+                crate::tray::sim_restore_after(2000, ctx.clone());
+            } else if self.hide_frames > 0 && now > 3.0 {
+                let grew = self.frames.saturating_sub(self.hide_frames);
+                let _ = std::fs::write(
+                    &path,
+                    format!(
+                        "hidden={}\nframes_after_restore={}\nrepaint_ok={}\n",
+                        self.hidden,
+                        grew,
+                        grew > 4
+                    ),
+                );
+                self.quit = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
 
         // 截图自检：跑够若干帧后抓一张客户区图，然后退出
         self.frames += 1;
@@ -571,6 +625,8 @@ impl eframe::App for App {
             if let Some(img) = image {
                 write_ppm(&path, &img);
                 self.shot = None;
+                // 关窗前放行：否则会被「关闭即收进托盘」的拦截吃掉，进程挂住不退出
+                self.quit = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint();
@@ -710,8 +766,17 @@ impl App {
         true
     }
 
-    fn brand(&self, ui: &mut egui::Ui) {
+    fn brand(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+        // 没有标题栏了：品牌区兼作拖动窗口的抓手（双击最大化/还原）
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let grab = ui.interact(rect, Id::new("brand-drag"), Sense::click_and_drag());
+        if grab.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if grab.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+        }
         let mark = Rect::from_min_size(rect.min + Vec2::new(0.0, 5.0), Vec2::splat(34.0));
         ui.painter().rect_filled(mark, round(10.0), accent_soft(28));
         icon(
@@ -735,100 +800,97 @@ impl App {
             .galley(Pos2::new(mark.max.x + 12.0, rect.min.y + 25.0), meta, FAINT);
     }
 
-    /// 自绘标题栏：按用户要求去掉窗口标题文字，只留图标 + 最小化/最大化/关闭。
-    fn titlebar(&mut self, ctx: &egui::Context) {
-        const H: f32 = 36.0;
-        const BW: f32 = 46.0;
+    /// 窗口按钮不再单独占一条标题栏，直接浮在页面右上角，整条顶部留白省掉。
+    fn caption_buttons(&mut self, ctx: &egui::Context) {
+        const BW: f32 = 44.0;
+        const BH: f32 = 30.0;
         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        egui::TopBottomPanel::top("winbar")
-            .exact_height(H)
-            .frame(egui::Frame::none().fill(PANEL))
-            .show_separator_line(false)
+        let screen = ctx.screen_rect();
+        // 首帧窗口还没真正显示出来时 screen_rect 可能是 0，直接跳过，避免负尺寸 panic
+        if screen.width() < BW * 3.0 + 40.0 || screen.height() < BH + 10.0 {
+            return;
+        }
+        egui::Area::new(Id::new("winbtns"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(Pos2::new(screen.max.x - BW * 3.0, screen.min.y + 3.0))
             .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(rect.min.x, rect.max.y - 0.5),
-                        Pos2::new(rect.max.x, rect.max.y - 0.5),
-                    ],
-                    egui::Stroke {
-                        width: 1.0,
-                        color: BORDER_SOFT,
-                    },
-                );
-
-                // 空白处拖动窗口，双击切换最大化
-                let drag = Rect::from_min_max(
-                    rect.min,
-                    Pos2::new(rect.max.x - BW * 3.0, rect.max.y),
-                );
-                let bar = ui.interact(drag, Id::new("winbar-drag"), Sense::click_and_drag());
-                if bar.drag_started() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-                if bar.double_clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
-                }
-
-                // 右侧三个窗口按钮
-                for i in 0..3 {
-                    let r = Rect::from_min_size(
-                        Pos2::new(rect.max.x - BW * 3.0 + BW * i as f32, rect.min.y),
-                        Vec2::new(BW, H),
-                    );
-                    let resp = ui.interact(r, Id::new(("winbtn", i)), Sense::click());
-                    let close = i == 2;
-                    if resp.hovered() {
-                        let fill = if close {
-                            Color32::from_rgb(0xE8, 0x11, 0x23)
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.horizontal(|ui| {
+                    for i in 0..3u8 {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(BW, BH), Sense::click());
+                        let close = i == 2;
+                        if resp.hovered() {
+                            let fill = if close {
+                                Color32::from_rgb(0xE8, 0x11, 0x23)
+                            } else {
+                                Color32::from_rgb(0xEC, 0xEE, 0xF1)
+                            };
+                            ui.painter().rect_filled(r, round(6.0), fill);
+                        }
+                        let fg = if resp.hovered() && close {
+                            Color32::WHITE
                         } else {
-                            Color32::from_rgb(0xEC, 0xEE, 0xF1)
+                            TEXT
                         };
-                        ui.painter().rect_filled(r, 0.0, fill);
-                    }
-                    let fg = if resp.hovered() && close {
-                        Color32::WHITE
-                    } else {
-                        TEXT
-                    };
-                    let c = r.center();
-                    let stroke = egui::Stroke {
-                        width: 1.1,
-                        color: fg,
-                    };
-                    match i {
-                        0 => {
-                            ui.painter().line_segment(
-                                [
-                                    Pos2::new(c.x - 5.0, c.y + 0.5),
-                                    Pos2::new(c.x + 5.0, c.y + 0.5),
-                                ],
-                                stroke,
-                            );
+                        let c = r.center();
+                        let stroke = egui::Stroke {
+                            width: 1.1,
+                            color: fg,
+                        };
+                        match i {
+                            0 => {
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(c.x - 5.0, c.y + 0.5),
+                                        Pos2::new(c.x + 5.0, c.y + 0.5),
+                                    ],
+                                    stroke,
+                                );
+                            }
+                            1 => {
+                                let sq = Rect::from_center_size(c, Vec2::splat(9.0));
+                                ui.painter().rect_stroke(sq, 1.5, stroke);
+                            }
+                            _ => {
+                                for (a, b) in [
+                                    (Vec2::new(-4.5, -4.5), Vec2::new(4.5, 4.5)),
+                                    (Vec2::new(4.5, -4.5), Vec2::new(-4.5, 4.5)),
+                                ] {
+                                    ui.painter().line_segment([c + a, c + b], stroke);
+                                }
+                            }
                         }
-                        1 => {
-                            let sq = Rect::from_center_size(c, Vec2::splat(9.0));
-                            ui.painter().rect_stroke(sq, 1.0, stroke);
-                        }
-                        _ => {
-                            for (a, b) in [
-                                (Vec2::new(-4.5, -4.5), Vec2::new(4.5, 4.5)),
-                                (Vec2::new(4.5, -4.5), Vec2::new(-4.5, 4.5)),
-                            ] {
-                                ui.painter()
-                                    .line_segment([c + a, c + b], stroke);
+                        let resp = match i {
+                            0 => resp.on_hover_text("最小化"),
+                            1 => resp.on_hover_text(if is_max { "还原" } else { "最大化" }),
+                            _ => resp.on_hover_text("收进系统托盘 · 右键托盘图标可退出"),
+                        };
+                        if resp.clicked() {
+                            match i {
+                                0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                                1 => {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max))
+                                }
+                                _ => self.hide_to_tray(ctx),
                             }
                         }
                     }
-                    if resp.clicked() {
-                        match i {
-                            0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                            1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max)),
-                            _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                        }
-                    }
-                }
+                });
             });
+    }
+
+    /// 收进托盘：窗口隐藏，进程 / HID 读线程 / 托盘电量照常跑。
+    fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.hidden = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    /// 托盘左键或「打开 VT3S HUB」：恢复窗口并聚焦。
+    fn restore_window(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
 }

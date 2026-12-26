@@ -18,13 +18,13 @@ extern "system" {
 #[link(name = "user32")]
 extern "system" {
     fn EnumWindows(cb: extern "system" fn(Handle, isize) -> i32, param: isize) -> i32;
-    fn IsWindowVisible(h: Handle) -> i32;
     fn GetWindowTextW(h: Handle, buf: *mut u16, max: i32) -> i32;
     fn ShowWindow(h: Handle, cmd: i32) -> i32;
     fn SetForegroundWindow(h: Handle) -> i32;
 }
 
 const ERROR_ALREADY_EXISTS: u32 = 183;
+const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
 
 /// 拿到单实例所有权返回 true；已有实例在跑就把它的窗口拉到前台并返回 false。
@@ -45,18 +45,17 @@ pub fn acquire() -> bool {
     true
 }
 
-/// 找到标题为 VT3S HUB 的已有窗口，还原并置前
+/// 找到标题为 VT3S HUB 的已有窗口，还原并置前。
+/// 不筛「可见」：窗口可能正收在托盘里（隐藏），这时候再点一次图标就应该把它叫回来。
 fn focus_existing() {
     extern "system" fn cb(h: Handle, _param: isize) -> i32 {
         unsafe {
-            if IsWindowVisible(h) == 0 {
-                return 1;
-            }
             let mut buf = [0u16; 64];
             let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
             if n > 0 {
                 let title = String::from_utf16_lossy(&buf[..n as usize]);
                 if title == "VT3S HUB" {
+                    ShowWindow(h, SW_SHOW);
                     ShowWindow(h, SW_RESTORE);
                     SetForegroundWindow(h);
                     return 0;
