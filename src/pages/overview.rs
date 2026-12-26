@@ -1,3 +1,4 @@
+use crate::anim as anim;
 use crate::app::App;
 use crate::model::{preset_precision, polling_to_hz, MAX_DPI, MIN_DPI, PRESETS};
 use crate::pages::*;
@@ -356,13 +357,15 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
             }
             let p = ui.painter();
+            let hot = crate::anim::ease_on(ui, resp.id.with("hot"), resp.hovered(), 0.045);
+            let lift = crate::anim::press_scale(ui, resp.id.with("press"), &resp, 0.985);
             p.rect(
-                r,
+                Rect::from_center_size(r.center(), r.size() * lift),
                 round(R_SM + 2.0),
-                if resp.hovered() { PANEL_RAISED } else { PANEL },
+                crate::anim::mix(PANEL, PANEL_RAISED, hot),
                 egui::Stroke {
                     width: 1.0,
-                    color: if resp.hovered() { BORDER } else { BORDER_SOFT },
+                    color: crate::anim::mix(BORDER_SOFT, BORDER, hot),
                 },
             );
             let tag = p.layout(format!("P{:02}", i + 1), f_tiny(), FAINT, f32::INFINITY);
@@ -476,7 +479,10 @@ fn big_stepper(
         "+",
         can_inc,
     );
-    (dec.clicked(), inc.clicked())
+    (
+        anim::hold_repeat(ui, &dec, 0.30, 0.028),
+        anim::hold_repeat(ui, &inc, 0.30, 0.028),
+    )
 }
 
 fn step_button(ui: &mut Ui, id: Id, center: Pos2, label: &str, enabled: bool) -> egui::Response {
@@ -486,12 +492,20 @@ fn step_button(ui: &mut Ui, id: Id, center: Pos2, label: &str, enabled: bool) ->
     if hot {
         ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
     }
+    let hov = anim::ease_on(ui, id.with("hov"), hot, 0.03);
+    let sc = anim::press_scale(ui, id.with("pr"), &resp, 0.9);
+    let rad = 15.0 * sc;
     {
         let p = ui.painter();
-        p.circle_filled(center, 15.0, if hot { ACCENT_SOFT } else { PANEL });
-        p.circle_stroke(center, 15.0, Stroke::new(1.0_f32, BORDER));
+        p.circle_filled(center, rad, anim::mix(PANEL, ACCENT_SOFT, hov));
+        p.circle_stroke(center, rad, Stroke::new(1.0_f32, BORDER));
         let fg = if enabled { TEXT } else { FAINT };
-        let g = p.layout(label.to_owned(), FontId::proportional(17.0), fg, f32::INFINITY);
+        let g = p.layout(
+            label.to_owned(),
+            FontId::proportional(17.0 * sc),
+            fg,
+            f32::INFINITY,
+        );
         p.galley(
             Pos2::new(
                 center.x - g.size().x * 0.5,

@@ -5,6 +5,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod anim;
+mod macros;
 mod hid;
 mod link;
 mod model;
@@ -225,3 +227,5 @@ fn load_icon_fallback() -> egui::IconData {
         height: size,
     }
 }
+
+

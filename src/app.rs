@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.18";
+pub const APP_VERSION: &str = "1.0.19";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -80,7 +80,12 @@ pub struct App {
     pub remap_key: usize,
     pub remap_mode: usize,
     pub remap_tab: usize,
-    pub remap_pick: String,
+    /// 组合键的修饰键位图（Ctrl/Shift/Alt/Win）
+    pub combo_mods: u8,
+    /// 宏编辑器里选中的宏
+    pub macro_sel: usize,
+    /// 宏里「＋ 延迟」用的默认毫秒
+    pub macro_delay: u32,
     #[allow(dead_code)]
     pub param_tab: usize,
     pub debounce_tab: usize,
@@ -143,6 +148,14 @@ impl App {
             .and_then(|i| args.get(i + 1))
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(0);
+        // 截图自检用：--rmode N 直接切到第 N 种改键模式
+        let rmode = args
+            .iter()
+            .position(|a| a == "--rmode")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(2);
         // 截图自检用：--ovedit N 让概览第 N 张数字卡直接进入改值态
         let ov_edit = args
             .iter()
@@ -152,6 +165,9 @@ impl App {
             .filter(|n| *n < 3);
 
         let live_seed = link.live();
+        if crate::macros::is_enabled() {
+            crate::macros::start();
+        }
         App {
             page,
             link,
@@ -168,9 +184,11 @@ impl App {
             dpi_independent: false,
             ov_edit,
             remap_key: 0,
-            remap_mode: 0,
+            remap_mode: rmode,
             remap_tab: rtab.min(2),
-            remap_pick: String::new(),
+            combo_mods: 0,
+            macro_sel: 0,
+            macro_delay: 120,
             param_tab: 0,
             debounce_tab: 0,
             system_speed: sys::get_mouse_speed() as f32,
@@ -325,6 +343,26 @@ impl eframe::App for App {
                 ui.painter()
                     .galley(Pos2::new(ui.cursor().min.x + 4.0, ui.cursor().min.y), galley, FAINT);
                 ui.add_space(22.0);
+
+                // 导航激活胶囊：跟着 Page::ALL 的序号滑过去，先画先入层，
+                // 后面的图标/文字天然盖在它上面。
+                {
+                    let idx = Page::ALL
+                        .iter()
+                        .position(|p| *p == self.page)
+                        .unwrap_or(0) as f32;
+                    let slide = crate::anim::ease(ui, Id::new("nav-pill"), idx, 0.055);
+                    let row_h = 40.0 + 2.0;
+                    let pill = Rect::from_min_size(
+                        Pos2::new(
+                            ui.cursor().min.x,
+                            ui.cursor().min.y + slide * row_h,
+                        ),
+                        Vec2::new(w, 40.0),
+                    );
+                    ui.painter()
+                        .rect_filled(pill, round(R_SM - 2.0), ACCENT_SOFT);
+                }
 
                 for p in Page::ALL {
                     let active = self.page == p;

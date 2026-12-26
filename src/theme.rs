@@ -143,6 +143,12 @@ pub fn install_style(ctx: &eframe::egui::Context) {
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.scroll.bar_width = 7.0;
+    // 全局动效基准：0.05s 是「一眨眼」的量级 —— 看得见过渡，但永远等不到它。
+    // 自绘控件用 crate::anim 的指数趋近；这条负责 egui 自带控件（滚动条、tooltip 等）。
+    style.animation_time = 0.05;
+    // 程序化滚动（scroll_to_rect）走高速 + 短时长，翻页不飘。
+    style.scroll_animation =
+        egui::style::ScrollAnimation::new(4000.0, egui::Rangef::new(0.04, 0.16));
     style.text_styles = [
         (egui::TextStyle::Small, FontId::proportional(FS_TINY)),
         (egui::TextStyle::Body, FontId::proportional(FS_BODY)),

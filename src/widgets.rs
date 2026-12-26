@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 // 组件库：部分控件为后续页面预留
 //! 自绘控件库 —— 对齐 dh-audio-center 的卡片/胶囊/滑杆/开关视觉。
+use crate::anim as anim;
 use crate::theme::*;
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Id, Layout, Pos2, Rect, Response, Sense,
@@ -382,7 +383,8 @@ pub fn dot(ui: &mut Ui, color: Color32, d: f32) {
 pub fn switch(ui: &mut Ui, id: impl std::hash::Hash, on: &mut bool) -> Response {
     let size = Vec2::new(44.0, 24.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let resp = ui.interact(rect, Id::new(id), Sense::click());
+    let rid = Id::new(id);
+    let resp = ui.interact(rect, rid, Sense::click());
     if resp.hovered() {
         ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
     }
@@ -392,12 +394,24 @@ pub fn switch(ui: &mut Ui, id: impl std::hash::Hash, on: &mut bool) -> Response 
     // 两个按钮用 egui 原生 Button（在 painter() 之前分配，避免借用冲突与覆盖）
     // 两个按钮用 egui 原生 Button（在 painter() 之前分配，避免借用冲突与覆盖）
 
+    // 旋钮位移与底色同步缓动：0.05s 收尾，点下去像被吸过去而不是瞬移。
+    let t = anim::ease_on(ui, rid.with("t"), *on, 0.05);
+    // 按住时轨道轻微压扁、旋钮放大，松手回弹 —— 触感反馈。
+    let down = resp.is_pointer_button_down_on();
+    let squash = anim::ease(ui, rid.with("sq"), if down { 1.6 } else { 0.0 }, 0.02);
+    let track = Rect::from_center_size(
+        rect.center(),
+        Vec2::new(rect.width(), (rect.height() - squash).max(16.0)),
+    );
     let p = ui.painter();
-    let bg = if *on { ACCENT } else { SWITCH_OFF };
-    p.rect_filled(rect, round(999.0), bg);
-    let r = 9.5;
-    let cx = if *on { rect.max.x - 3.0 - r } else { rect.min.x + 3.0 + r };
-    p.circle_filled(Pos2::new(cx, rect.center().y), r, Color32::WHITE);
+    p.rect_filled(track, round(999.0), anim::mix(SWITCH_OFF, ACCENT, t));
+    let r = anim::ease(ui, rid.with("kr"), if down { 10.2 } else { 9.5 }, 0.02);
+    let cx = anim::lerp(
+        track.min.x + 3.0 + r,
+        track.max.x - 3.0 - r,
+        t,
+    );
+    p.circle_filled(Pos2::new(cx, track.center().y), r, Color32::WHITE);
     resp
 }
 
@@ -530,26 +544,40 @@ pub fn slider(
     p.rect_filled(track, round(3.0), TRACK);
     let t = (( *value - min) / (max - min)).clamp(0.0, 1.0);
     let hx = rect.min.x + t * width;
-    if t > 0.001 {
-        let fill = Rect::from_min_max(track.min, Pos2::new(hx, track.max.y));
+    // 值是按 step 跳的，位置却不能跟着跳：0.02s 的缓动把台阶抹成连续滚动。
+    // 一帧就走掉 ~57%，肉眼仍是 1:1 跟手，但拖动只剩顺滑。
+    let vx = anim::ease(ui, rid.with("hx"), hx, 0.02);
+    let hot = resp.hovered() || resp.dragged();
+    let hov = anim::ease_on(ui, rid.with("hov"), hot, 0.035);
+    let down = resp.is_pointer_button_down_on();
+    let rad = anim::ease(
+        ui,
+        rid.with("r"),
+        if down {
+            11.3
+        } else if hot {
+            13.2
+        } else {
+            12.0
+        },
+        0.025,
+    );
+    if vx > track.min.x + 0.5 {
+        let fill = Rect::from_min_max(track.min, Pos2::new(vx.min(track.max.x), track.max.y));
         p.rect_filled(fill, round(3.0), ACCENT);
     }
-    let center = Pos2::new(hx, rect.center().y);
-    p.circle_filled(center, 12.0, Color32::WHITE);
+    let center = Pos2::new(vx, rect.center().y);
+    p.circle_filled(center, rad, Color32::WHITE);
     p.circle_stroke(
         center,
-        12.0,
+        rad,
         Stroke {
             width: 1.2,
-            color: if resp.hovered() || resp.dragged() {
-                ACCENT
-            } else {
-                BORDER
-            },
+            color: anim::mix(BORDER, ACCENT, hov),
         },
     );
-    if resp.hovered() || resp.dragged() {
-        p.circle_filled(center, 5.0, ACCENT);
+    if hov > 0.01 {
+        p.circle_filled(center, 5.0 * hov, ACCENT);
     }
     SliderOut {
         response: resp,
@@ -567,12 +595,11 @@ pub fn segmented(
 ) -> bool {
     let h = 34.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, round(999.0), ACCENT_SOFT);
     let n = items.len().max(1);
     let seg_w = (width - 6.0) / n as f32;
     let mut changed = false;
-    for (i, label) in items.iter().enumerate() {
+    // 先收点击，再画：这样点中的那一帧胶囊就开始朝新位置滑，不会晚一帧。
+    for i in 0..n {
         let seg = Rect::from_min_size(
             Pos2::new(rect.min.x + 3.0 + seg_w * i as f32, rect.min.y + 3.0),
             Vec2::new(seg_w, h - 6.0),
@@ -585,15 +612,25 @@ pub fn segmented(
             *sel = i;
             changed = true;
         }
-        let on = *sel == i;
-        if on {
-            ui.painter().rect_filled(seg, round(999.0), Color32::WHITE);
-        }
-        let color = if on { TEXT } else { MUTED };
-        let galley =
-            ui.painter()
-                .layout(label.to_string(), f_small(), color, f32::INFINITY);
-        ui.painter().galley(
+    }
+    // 白色胶囊按「浮点索引」滑过去，途经的标签同步交叉淡入淡出。
+    let idx = anim::ease(ui, Id::new((id, "idx")), *sel as f32, 0.055);
+    let p = ui.painter();
+    p.rect_filled(rect, round(999.0), ACCENT_SOFT);
+    let cap = Rect::from_min_size(
+        Pos2::new(rect.min.x + 3.0 + seg_w * idx, rect.min.y + 3.0),
+        Vec2::new(seg_w, h - 6.0),
+    );
+    p.rect_filled(cap, round(999.0), Color32::WHITE);
+    for (i, label) in items.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            Pos2::new(rect.min.x + 3.0 + seg_w * i as f32, rect.min.y + 3.0),
+            Vec2::new(seg_w, h - 6.0),
+        );
+        let w = (1.0 - (i as f32 - idx).abs()).clamp(0.0, 1.0);
+        let color = anim::mix(MUTED, TEXT, w);
+        let galley = p.layout(label.to_string(), f_small(), color, f32::INFINITY);
+        p.galley(
             Pos2::new(
                 seg.center().x - galley.size().x * 0.5,
                 seg.center().y - galley.size().y * 0.5,
@@ -616,42 +653,48 @@ pub enum Btn {
 pub fn button(ui: &mut Ui, id: &str, label: &str, kind: Btn, width: f32) -> Response {
     let h = 34.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
-    let resp = ui.interact(rect, Id::new(id), Sense::click());
+    let rid = Id::new(id);
+    let resp = ui.interact(rect, rid, Sense::click());
     let enabled = ui.is_enabled();
     if resp.hovered() && enabled {
         ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
     }
-    let enabled = ui.is_enabled();
-    let (bg, fg, border) = match kind {
+    // hover 0.03s 淡入，按下 0.965 缩放：反馈立刻到，但不闪。
+    let hov = anim::ease_on(ui, rid.with("hov"), resp.hovered() && enabled, 0.03);
+    let sc = anim::press_scale(ui, rid.with("pr"), &resp, 0.965);
+    let (bg, fg) = match kind {
         Btn::Primary => {
-            let c = if !enabled {
-                SWITCH_OFF
-            } else if resp.hovered() {
-                ACCENT_STRONG
+            if !enabled {
+                (SWITCH_OFF, FAINT)
             } else {
-                ACCENT
-            };
-            (c, if enabled { Color32::WHITE } else { FAINT }, c)
+                (anim::mix(ACCENT, ACCENT_STRONG, hov), Color32::WHITE)
+            }
         }
         Btn::Ghost => (
-            Color32::WHITE,
-            TEXT,
-            if resp.hovered() { BORDER } else { BORDER_SOFT },
+            anim::mix(Color32::WHITE, PANEL_RAISED, hov * 0.9),
+            anim::mix(TEXT, ACCENT_STRONG, hov),
         ),
         Btn::Soft => (
-            if resp.hovered() { PANEL_RAISED } else { Color32::WHITE },
-            MUTED,
-            BORDER_SOFT,
+            anim::mix(Color32::WHITE, PANEL_RAISED, hov),
+            anim::mix(MUTED, TEXT, hov),
         ),
     };
     let p = ui.painter();
-    let _ = border;
-    p.rect(rect, round(999.0), bg, Stroke::NONE);
-    let galley = p.layout(label.to_string(), f_small(), fg, f32::INFINITY);
+    let r = Rect::from_center_size(
+        rect.center(),
+        Vec2::new(rect.width() * sc, rect.height() * sc),
+    );
+    p.rect_filled(r, round(999.0), bg);
+    let galley = p.layout(
+        label.to_string(),
+        FontId::proportional(FS_SMALL * sc),
+        fg,
+        f32::INFINITY,
+    );
     p.galley(
         Pos2::new(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
+            r.center().x - galley.size().x * 0.5,
+            r.center().y - galley.size().y * 0.5,
         ),
         galley,
         fg,
@@ -662,13 +705,23 @@ pub fn button(ui: &mut Ui, id: &str, label: &str, kind: Btn, width: f32) -> Resp
 /// 图标按钮（顶栏圆钮）
 pub fn icon_button(ui: &mut Ui, id: &str, kind: Icon, size: f32) -> Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let resp = ui.interact(rect, Id::new(id), Sense::click());
+    let rid = Id::new(id);
+    let resp = ui.interact(rect, rid, Sense::click());
     if resp.hovered() {
         ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
-        ui.painter().circle_filled(rect.center(), size * 0.5, PANEL_RAISED);
     }
-    let ir = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.46));
-    icon(ui.painter(), ir, kind, MUTED);
+    let hov = anim::ease_on(ui, rid.with("hov"), resp.hovered(), 0.03);
+    let sc = anim::press_scale(ui, rid.with("pr"), &resp, 0.9);
+    if hov > 0.01 {
+        // 圆形底从中心长出来，而不是整块闪现
+        ui.painter().circle_filled(
+            rect.center(),
+            size * 0.5 * hov,
+            alpha(PANEL_RAISED, (255.0 * hov) as u8),
+        );
+    }
+    let ir = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.46 * sc));
+    icon(ui.painter(), ir, kind, anim::mix(MUTED, TEXT, hov));
     resp
 }
 
@@ -676,18 +729,23 @@ pub fn icon_button(ui: &mut Ui, id: &str, kind: Icon, size: f32) -> Response {
 pub fn nav_item(ui: &mut Ui, id: &str, kind: Icon, label: &str, active: bool, width: f32) -> Response {
     let h = 40.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
-    let resp = ui.interact(rect, Id::new(id), Sense::click());
+    let rid = Id::new(id);
+    let resp = ui.interact(rect, rid, Sense::click());
     if resp.hovered() {
         ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
     }
+    // 激活底块由侧栏统一绘制（会滑动），这里只负责 hover 底色和文字浓淡。
+    let hov = anim::ease_on(ui, rid.with("hov"), resp.hovered() && !active, 0.03);
+    let act = anim::ease_on(ui, rid.with("act"), active, 0.05);
     let p = ui.painter();
-    if active {
-        p.rect_filled(rect, round(R_SM - 2.0), ACCENT_SOFT);
-        p.circle_filled(Pos2::new(rect.max.x - 15.0, rect.center().y), 3.0, ACCENT);
-    } else if resp.hovered() {
-        p.rect_filled(rect, round(R_SM - 2.0), PANEL_RAISED);
+    if hov > 0.01 {
+        p.rect_filled(
+            rect,
+            round(R_SM - 2.0),
+            alpha(PANEL_RAISED, (255.0 * hov) as u8),
+        );
     }
-    let ink = if active { TEXT } else { MUTED };
+    let ink = anim::mix(MUTED, TEXT, act.max(hov * 0.7));
     let ir = Rect::from_min_size(
         Pos2::new(rect.min.x + 12.0, rect.center().y - 9.0),
         Vec2::splat(18.0),
@@ -920,7 +978,7 @@ pub fn angle_dial(
 
     // 5. 中心浅灰圆盘 + 蓝色指针 + 蓝色中心点
     p.circle_filled(Pos2::new(cx, cy), r_hub, HUB);
-    let mut a = (*angle as f32).clamp(min as f32, max as f32);
+    let a = (*angle as f32).clamp(min as f32, max as f32);
 
     // 6. 弧面拖拽/点击交互层（相对按下位置逐度移动，不把指针映射到绝对角度，避免卡顿/跳变）
     let dial_rect = Rect::from_min_size(
@@ -958,7 +1016,6 @@ pub fn angle_dial(
                 .clamp(min as f32, max as f32) as i32;
             if next != *angle {
                 *angle = next;
-                a = next as f32;
                 changed = true;
             }
         }
@@ -970,7 +1027,6 @@ pub fn angle_dial(
             let clamped = deg.round().clamp(min as f32, max as f32) as i32;
             if clamped != *angle {
                 *angle = clamped;
-                a = clamped as f32;
                 changed = true;
             }
         }
@@ -981,12 +1037,10 @@ pub fn angle_dial(
     // ◀ ▶ 逐度微调：一次点击只走 1°，长按也不会因为重复判定跳两格
     if left_resp.clicked() && *angle > min {
         *angle -= 1;
-        a = *angle as f32;
         changed = true;
     }
     if right_resp.clicked() && *angle < max {
         *angle += 1;
-        a = *angle as f32;
         changed = true;
     }
     if dial_resp.hovered() || left_resp.hovered() || right_resp.hovered() {
@@ -1004,7 +1058,9 @@ pub fn angle_dial(
         },
     );
     p.circle_filled(Pos2::new(cx, cy), 17.0 * scale, BLUE);
-    let marker = point(a, r_arc);
+    // 指针位置缓动：逐度微调也是滑过去的，不闪跳。
+    let a_vis = anim::ease(ui, id.with("needle"), a, 0.05);
+    let marker = point(a_vis, r_arc);
     let tri_y = point(0.0, r_arc).y + 8.0 * scale;
     let tri = vec![
         Pos2::new(cx - 8.0 * scale, tri_y),
@@ -1017,8 +1073,18 @@ pub fn angle_dial(
     p.circle_stroke(marker, 11.0 * scale, Stroke::new(2.0 * scale, BLUE));
 
     // 左右圆角方块按钮
-    p.rect_filled(btn_left, round(10.0 * scale), BLUE_SOFT);
-    p.rect_filled(btn_right, round(10.0 * scale), BLUE_SOFT);
+    let lh = anim::ease_on(ui, left_resp.id.with("hov"), left_resp.hovered(), 0.03);
+    let rh = anim::ease_on(ui, right_resp.id.with("hov"), right_resp.hovered(), 0.03);
+    p.rect_filled(
+        btn_left,
+        round(10.0 * scale),
+        anim::mix(BLUE_SOFT, BLUE_ARC, lh),
+    );
+    p.rect_filled(
+        btn_right,
+        round(10.0 * scale),
+        anim::mix(BLUE_SOFT, BLUE_ARC, rh),
+    );
     let tri_s = 11.0 * scale;
     p.add(egui::Shape::convex_polygon(
         vec![
@@ -1094,44 +1160,65 @@ pub fn row(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) -> Rect {
 /// `selected` 对应改键页 8 个物理键：0 左键 / 1 右键 / 2 中键 / 3 滚轮上 /
 /// 4 滚轮下 / 5 前进 / 6 后退 / 7 DPI 键。
 pub fn mouse_art(p: &egui::Painter, rect: Rect, accent: Color32, selected: usize) {
-    fn strip(p: &egui::Painter, rows: &[(Pos2, Pos2, Color32)]) {
-        if rows.len() < 2 {
-            return;
-        }
-        let mut mesh = egui::Mesh::default();
-        for (l, r, c) in rows {
-            mesh.colored_vertex(*l, *c);
-            mesh.colored_vertex(*r, *c);
-        }
-        for i in 0..rows.len() - 1 {
-            let a = (i * 2) as u32;
-            mesh.add_triangle(a, a + 1, a + 3);
-            mesh.add_triangle(a, a + 3, a + 2);
-        }
-        p.add(egui::Shape::mesh(mesh));
-    }
     fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
         let t = t.clamp(0.0, 1.0);
         let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-        Color32::from_rgb(
-            f(a.r(), b.r()),
-            f(a.g(), b.g()),
-            f(a.b(), b.b()),
-        )
+        Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+    }
+    /// 三列渐变条带：左/中/右各一色，横竖都能出体积感。
+    fn band(p: &egui::Painter, rows: &[(Pos2, Pos2, Pos2, Color32, Color32, Color32)]) {
+        if rows.len() < 2 {
+            return;
+        }
+        let mut m = egui::Mesh::default();
+        for (l, c, r, cl, cc, cr) in rows {
+            m.colored_vertex(*l, *cl);
+            m.colored_vertex(*c, *cc);
+            m.colored_vertex(*r, *cr);
+        }
+        for i in 0..rows.len() - 1 {
+            let a = (i * 3) as u32;
+            let b = ((i + 1) * 3) as u32;
+            m.add_triangle(a, a + 1, b + 1);
+            m.add_triangle(a, b + 1, b);
+            m.add_triangle(a + 1, a + 2, b + 2);
+            m.add_triangle(a + 1, b + 2, b + 1);
+        }
+        p.add(egui::Shape::mesh(m));
+    }
+    /// 椭圆软阴影：几层递减 alpha 叠出模糊边。
+    fn glow(p: &egui::Painter, c: Pos2, rx: f32, ry: f32, color: Color32, a0: u8) {
+        for k in 0..4 {
+            let f = 1.0 + k as f32 * 0.16;
+            let a = (a0 as f32 * (1.0 - k as f32 * 0.24)).max(0.0) as u8;
+            p.add(egui::Shape::convex_polygon(
+                ellipse(c, rx * f, ry * f),
+                alpha(color, a),
+                Stroke::NONE,
+            ));
+        }
+    }
+    fn ellipse(c: Pos2, rx: f32, ry: f32) -> Vec<Pos2> {
+        (0..54)
+            .map(|i| {
+                let a = i as f32 / 54.0 * std::f32::consts::TAU;
+                Pos2::new(c.x + rx * a.cos(), c.y + ry * a.sin())
+            })
+            .collect()
     }
 
-    let hw = (rect.width() * 0.34).min(rect.height() * 0.225);
+    let hw = (rect.width() * 0.30).min(rect.height() * 0.225);
     let w = hw * 2.0;
-    let h = (hw * 3.15).min(rect.height() * 0.96);
-    let cx = rect.center().x;
-    let top = rect.center().y - h * 0.5;
-    let r_top = hw * 0.86;
-    let r_bot = hw * 0.88;
+    let h = (hw * 2.95).min(rect.height() * 0.97);
+    let cx = rect.center().x + rect.width() * 0.05;
+    let top = rect.center().y - h * 0.49;
+    let r_top = hw * 0.80;
+    let r_bot = hw * 0.86;
+    // 右手人体工学轮廓：顶部收窄、中段最宽、尾部略收并向左鼓出
     let hwf = |t: f32| -> f32 {
-        // 顶部略窄、中段最宽、底部收一点，贴近真实鼠标的轮廓
         let prof = {
-            let top = 1.0 - 0.13 * (1.0 - (t / 0.42).min(1.0)).powf(1.6);
-            let bot = 1.0 - 0.07 * ((t - 0.62).max(0.0) / 0.38).powf(1.7);
+            let top = 1.0 - 0.14 * (1.0 - (t / 0.40).min(1.0)).powf(1.7);
+            let bot = 1.0 - 0.06 * ((t - 0.66).max(0.0) / 0.34).powf(1.8);
             (top * bot).clamp(0.80, 1.0)
         };
         let dy = t * h;
@@ -1149,105 +1236,160 @@ pub fn mouse_art(p: &egui::Painter, rect: Rect, accent: Color32, selected: usize
         };
         (hw * prof - inset).max(0.0)
     };
+    // 尾部向左的鼓包（掌心托）
+    let skewf = |t: f32| -> f32 {
+        let k = ((t - 0.45) / 0.55).clamp(0.0, 1.0);
+        -hw * 0.05 * k * k
+    };
     let y_of = |t: f32| top + h * t;
 
     // 落地阴影
-    let mut shadow = Vec::with_capacity(32);
-    for i in 0..32 {
-        let a = i as f32 / 32.0 * std::f32::consts::TAU;
-        shadow.push(Pos2::new(
-            cx + w * 0.46 * a.cos(),
-            top + h * 1.005 + h * 0.028 * a.sin(),
-        ));
-    }
-    p.add(egui::Shape::convex_polygon(
-        shadow,
-        Color32::from_rgba_unmultiplied(0x18, 0x1d, 0x26, 16),
-        Stroke::NONE,
-    ));
+    glow(
+        p,
+        Pos2::new(cx - hw * 0.02, y_of(1.0) - hw * 0.02),
+        w * 0.44,
+        h * 0.035,
+        Color32::from_rgb(0x1a, 0x1f, 0x28),
+        26,
+    );
 
-    // 机身渐变
-    const N: usize = 64;
-    let body_rows: Vec<(Pos2, Pos2, Color32)> = (0..=N)
+    const N: usize = 72;
+    const SPLIT: f32 = 0.40;
+    let seam = 1.7_f32;
+    let blue_hi = Color32::from_rgb(0x53, 0x8c, 0xff);
+    let blue_mid = Color32::from_rgb(0x2f, 0x6b, 0xff);
+    let blue_lo = Color32::from_rgb(0x1b, 0x4b, 0xdc);
+    let white_hi = Color32::from_rgb(0xff, 0xff, 0xff);
+    let white_mid = Color32::from_rgb(0xf7, 0xf8, 0xfb);
+    let white_lo = Color32::from_rgb(0xe3, 0xe7, 0xef);
+    let edge = Color32::from_rgb(0xd2, 0xd8, 0xe2);
+    let ink_dark = Color32::from_rgb(0x24, 0x28, 0x30);
+    let ink_side = Color32::from_rgb(0x33, 0x38, 0x41);
+
+    // 机身（后盖）
+    let body: Vec<(Pos2, Pos2, Pos2, Color32, Color32, Color32)> = (0..=N)
         .map(|i| {
             let t = i as f32 / N as f32;
             let y = y_of(t);
-            let hw_t = hwf(t);
+            let hwt = hwf(t);
+            let sx = skewf(t);
+            let rim = (t * 2.2).min(1.0);
+            let c_mid = if t < 0.03 {
+                Color32::from_rgb(0xef, 0xf2, 0xf7)
+            } else {
+                mix(white_hi, white_lo, t.powf(1.25))
+            };
             (
-                Pos2::new(cx - hw_t, y),
-                Pos2::new(cx + hw_t, y),
-                mix(
-                    Color32::from_rgb(0xfd, 0xfd, 0xfe),
-                    Color32::from_rgb(0xe5, 0xe8, 0xef),
-                    t.powf(1.15),
-                ),
+                Pos2::new(cx - hwt + sx, y),
+                Pos2::new(cx + sx, y),
+                Pos2::new(cx + hwt + sx, y),
+                mix(edge, c_mid, 0.55 * rim),
+                c_mid,
+                mix(edge, c_mid, 0.42),
             )
         })
         .collect();
-    strip(p, &body_rows);
+    band(p, &body);
 
     // 轮廓
     let mut outline: Vec<Pos2> = (0..=N)
         .map(|i| {
             let t = i as f32 / N as f32;
-            Pos2::new(cx - hwf(t), y_of(t))
+            Pos2::new(cx - hwf(t) + skewf(t), y_of(t))
         })
         .collect();
     outline.extend((0..=N).rev().map(|i| {
         let t = i as f32 / N as f32;
-        Pos2::new(cx + hwf(t), y_of(t))
+        Pos2::new(cx + hwf(t) + skewf(t), y_of(t))
     }));
     p.add(egui::Shape::line(
         outline,
         Stroke {
-            width: 1.1,
-            color: Color32::from_rgb(0xd8, 0xdc, 0xe4),
+            width: 1.0,
+            color: Color32::from_rgb(0xcf, 0xd5, 0xdf),
+        },
+    ));
+    // 顶部高光
+    p.add(egui::Shape::line(
+        (0..=14)
+            .map(|i| {
+                let t = i as f32 / 14.0 * 0.22;
+                Pos2::new(cx - hwf(t) * 0.72 + skewf(t), y_of(t) + 1.2)
+            })
+            .collect(),
+        Stroke {
+            width: 1.2,
+            color: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 190),
         },
     ));
 
-    // 左右键：0~0.40
-    const SPLIT: f32 = 0.40;
-    let gap = 1.6_f32;
-    let blue_hi = Color32::from_rgb(0x44, 0x82, 0xff);
-    let blue_lo = Color32::from_rgb(0x27, 0x60, 0xf0);
-    let white_hi = Color32::from_rgb(0xfc, 0xfd, 0xfe);
-    let white_lo = Color32::from_rgb(0xee, 0xf1, 0xf6);
-
-    let right_rows: Vec<(Pos2, Pos2, Color32)> = (0..=N / 2)
-        .map(|i| {
-            let t = SPLIT * i as f32 / (N / 2) as f32;
-            let (a, b) = if selected == 1 {
-                (blue_hi, blue_lo)
-            } else {
-                (white_hi, white_lo)
-            };
-            (
-                Pos2::new(cx + gap, y_of(t)),
-                Pos2::new(cx + hwf(t), y_of(t)),
-                mix(a, b, t / SPLIT),
-            )
-        })
-        .collect();
-    strip(p, &right_rows);
-
-    let left_rows: Vec<(Pos2, Pos2, Color32)> = (0..=N / 2)
-        .map(|i| {
-            let t = SPLIT * i as f32 / (N / 2) as f32;
-            let (a, b) = if selected == 0 {
-                (blue_hi, blue_lo)
-            } else {
-                (white_hi, white_lo)
-            };
-            (
-                Pos2::new(cx - hwf(t), y_of(t)),
-                Pos2::new(cx - gap, y_of(t)),
-                mix(a, b, t / SPLIT),
-            )
-        })
-        .collect();
-    strip(p, &left_rows);
-
-    // 左右键与后盖的分界线
+    // 左右键（0 ~ SPLIT）：选中的那只上蓝色 + 外发光
+    for side in 0..2 {
+        let left = side == 0;
+        let on = (left && selected == 0) || (!left && selected == 1);
+        let (hi, mid, lo) = if on {
+            (blue_hi, blue_mid, blue_lo)
+        } else {
+            (white_hi, white_mid, white_lo)
+        };
+        if on {
+            let c = Pos2::new(
+                if left { cx - hw * 0.34 } else { cx + hw * 0.34 },
+                y_of(SPLIT * 0.55),
+            );
+            glow(p, c, hw * 0.62, h * 0.17, blue_mid, 40);
+        }
+        let rows: Vec<(Pos2, Pos2, Pos2, Color32, Color32, Color32)> = (0..=N / 2)
+            .map(|i| {
+                let t = SPLIT * i as f32 / (N / 2) as f32;
+                let y = y_of(t);
+                let hwt = hwf(t);
+                let base = mix(mix(hi, mid, (t / SPLIT).powf(0.85)), lo, (t / SPLIT).powf(2.4) * 0.55);
+                let x_out = if left { cx - hwt } else { cx + hwt };
+                let x_in = if left { cx - seam } else { cx + seam };
+                let shade = if on {
+                    mix(base, Color32::from_rgb(0x0d, 0x2f, 0x9a), 0.10)
+                } else {
+                    base
+                };
+                (
+                    Pos2::new(x_out.min(x_in), y),
+                    Pos2::new((x_out + x_in) * 0.5, y),
+                    Pos2::new(x_out.max(x_in), y),
+                    mix(shade, edge, 0.30),
+                    mix(shade, Color32::WHITE, 0.16),
+                    mix(shade, edge, 0.22),
+                )
+            })
+            .collect();
+        band(p, &rows);
+        // 键面顶端的一道柔光
+        p.add(egui::Shape::line(
+            (0..=10)
+                .map(|i| {
+                    let t = i as f32 / 10.0 * 0.055;
+                    let hwt = hwf(t);
+                    Pos2::new(
+                        if left {
+                            cx - hwt + hw * 0.06
+                        } else {
+                            cx + hwt - hw * 0.06
+                        },
+                        y_of(t) + 1.0,
+                    )
+                })
+                .collect(),
+            Stroke {
+                width: 1.3,
+                color: if on {
+                    Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 120)
+                } else {
+                    Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 210)
+                },
+            },
+        ));
+    }
+    // 分模线
     p.line_segment(
         [
             Pos2::new(cx - hwf(SPLIT), y_of(SPLIT)),
@@ -1255,96 +1397,179 @@ pub fn mouse_art(p: &egui::Painter, rect: Rect, accent: Color32, selected: usize
         ],
         Stroke {
             width: 1.0,
-            color: Color32::from_rgba_unmultiplied(0x9a, 0xa2, 0xaf, 90),
+            color: Color32::from_rgba_unmultiplied(0x86, 0x8e, 0x9c, 115),
+        },
+    );
+    p.line_segment(
+        [Pos2::new(cx, y_of(0.02)), Pos2::new(cx, y_of(SPLIT))],
+        Stroke {
+            width: 1.0,
+            color: Color32::from_rgba_unmultiplied(0x86, 0x8e, 0x9c, 95),
         },
     );
 
-    // 滚轮
+    // 滚轮：黑色软胶 + 横向纹路 + 顶部油光
     let wheel = Rect::from_min_max(
-        Pos2::new(cx - w * 0.046, y_of(0.115)),
-        Pos2::new(cx + w * 0.046, y_of(0.255)),
+        Pos2::new(cx - w * 0.052, y_of(0.098)),
+        Pos2::new(cx + w * 0.052, y_of(0.252)),
     );
     let wheel_on = matches!(selected, 2 | 3 | 4);
+    if wheel_on {
+        glow(
+            p,
+            wheel.center(),
+            wheel.width() * 1.5,
+            wheel.height() * 0.85,
+            accent,
+            34,
+        );
+    }
     p.rect(
         wheel,
-        egui::Rounding::same(w * 0.046),
+        egui::Rounding::same(w * 0.052),
         if wheel_on {
-            accent
+            mix(ink_dark, accent, 0.55)
         } else {
-            Color32::from_rgb(0x2c, 0x30, 0x37)
+            ink_dark
         },
         Stroke {
             width: 1.0,
-            color: Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 30),
+            color: Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 40),
         },
     );
-    for k in 1..4 {
-        let y = wheel.min.y + wheel.height() * k as f32 / 4.0;
+    for k in 0..5 {
+        let y = wheel.min.y + wheel.height() * (k as f32 + 0.9) / 5.6;
         p.line_segment(
             [
-                Pos2::new(wheel.min.x + w * 0.012, y),
-                Pos2::new(wheel.max.x - w * 0.012, y),
+                Pos2::new(wheel.min.x + wheel.width() * 0.16, y),
+                Pos2::new(wheel.max.x - wheel.width() * 0.16, y),
             ],
             Stroke {
                 width: 1.0,
-                color: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 26),
+                color: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 30),
             },
         );
     }
-    // 滚轮上/下指示
+    p.line_segment(
+        [
+            Pos2::new(wheel.min.x + wheel.width() * 0.30, wheel.min.y + wheel.height() * 0.16),
+            Pos2::new(wheel.min.x + wheel.width() * 0.30, wheel.max.y - wheel.height() * 0.20),
+        ],
+        Stroke {
+            width: 1.4,
+            color: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 70),
+        },
+    );
     if matches!(selected, 3 | 4) {
         let dir = if selected == 3 { -1.0 } else { 1.0 };
-        let yy = wheel.center().y - dir * wheel.height() * 0.20;
+        let yy = wheel.center().y - dir * wheel.height() * 0.18;
         p.add(egui::Shape::convex_polygon(
             vec![
-                Pos2::new(cx, yy - dir * 3.0),
-                Pos2::new(cx - 3.6, yy + dir * 2.4),
-                Pos2::new(cx + 3.6, yy + dir * 2.4),
+                Pos2::new(cx, yy - dir * 3.4),
+                Pos2::new(cx - 3.8, yy + dir * 2.6),
+                Pos2::new(cx + 3.8, yy + dir * 2.6),
             ],
             Color32::WHITE,
             Stroke::NONE,
         ));
     }
 
-    // 侧键（前进 / 后退）
-    for (idx, t) in [(5usize, 0.455_f32), (6, 0.575)] {
-        let x0 = cx - hwf(t) + w * 0.030;
+    // DPI 键（滚轮后方的小药丸）
+    let dpi = Rect::from_center_size(
+        Pos2::new(cx, y_of(0.298)),
+        Vec2::new(w * 0.104, h * 0.026),
+    );
+    p.rect(
+        dpi,
+        egui::Rounding::same(dpi.height() * 0.5),
+        if selected == 7 {
+            mix(ink_side, accent, 0.65)
+        } else {
+            mix(ink_side, Color32::WHITE, 0.12)
+        },
+        Stroke {
+            width: 1.0,
+            color: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 55),
+        },
+    );
+
+    // 侧键（左侧鼓出，深色）
+    for (idx, t, hh) in [(5usize, 0.470_f32, 0.052_f32), (6, 0.596, 0.046)] {
+        let x0 = cx - hwf(t) + skewf(t) - w * 0.022;
         let b = Rect::from_min_size(
-            Pos2::new(x0, y_of(t) - h * 0.022),
-            Vec2::new(w * 0.105, h * 0.044),
+            Pos2::new(x0, y_of(t) - h * hh * 0.5),
+            Vec2::new(w * 0.115, h * hh),
         );
         let on = selected == idx;
+        if on {
+            glow(p, b.center(), b.width() * 0.9, b.height() * 0.9, accent, 40);
+        }
         p.rect(
             b,
             egui::Rounding::same(w * 0.030),
-            if on {
-                accent
-            } else {
-                Color32::from_rgb(0xe8, 0xeb, 0xf1)
-            },
+            if on { mix(ink_side, accent, 0.6) } else { ink_side },
             Stroke {
                 width: 1.0,
-                color: Color32::from_rgba_unmultiplied(0xb4, 0xba, 0xc6, 120),
+                color: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 42),
+            },
+        );
+        p.line_segment(
+            [
+                Pos2::new(b.min.x + b.width() * 0.22, b.min.y + 2.0),
+                Pos2::new(b.max.x - b.width() * 0.22, b.min.y + 2.0),
+            ],
+            Stroke {
+                width: 1.0,
+                color: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 70),
             },
         );
     }
 
-    // DPI 键
-    let dpi = Rect::from_center_size(
-        Pos2::new(cx, y_of(0.315)),
-        Vec2::new(w * 0.115, h * 0.030),
-    );
-    p.rect(
-        dpi,
-        egui::Rounding::same(h * 0.015),
-        if selected == 7 {
-            accent
-        } else {
-            Color32::from_rgb(0xe8, 0xeb, 0xf1)
-        },
+    // 尾部传感器环 + 品牌点
+    let ring = Pos2::new(cx + skewf(0.86), y_of(0.86));
+    p.circle_stroke(
+        ring,
+        w * 0.055,
         Stroke {
             width: 1.0,
-            color: Color32::from_rgba_unmultiplied(0xb4, 0xba, 0xc6, 120),
+            color: Color32::from_rgba_unmultiplied(0x9a, 0xa2, 0xb0, 150),
+        },
+    );
+    p.circle_filled(ring, w * 0.014, Color32::from_rgb(0x3a, 0x40, 0x4a));
+
+    // A HUB 式选中标注：圆点 + 引线 + 标签
+    let label = match selected {
+        0 => ("左键", Pos2::new(cx - hw * 0.52, y_of(0.22))),
+        1 => ("右键", Pos2::new(cx + hw * 0.52, y_of(0.22))),
+        2 => ("中键", wheel.center()),
+        3 => ("滚轮上", Pos2::new(cx, wheel.min.y + 3.0)),
+        4 => ("滚轮下", Pos2::new(cx, wheel.max.y - 3.0)),
+        5 => ("前进", Pos2::new(cx - hw * 0.92, y_of(0.470))),
+        6 => ("后退", Pos2::new(cx - hw * 0.92, y_of(0.596))),
+        _ => ("DPI 键", dpi.center()),
+    };
+    let anchor = label.1;
+    let lx = rect.left() + 6.0;
+    let ly = rect.top() + 16.0;
+    let g = p.layout(label.0.to_owned(), f_tiny(), MUTED, f32::INFINITY);
+    p.galley(Pos2::new(lx, ly - g.size().y * 0.5), g.clone(), MUTED);
+    let dot_from = Pos2::new(lx + g.size().x + 7.0, ly);
+    let bend = Pos2::new(dot_from.x + 14.0, ly);
+    p.add(egui::Shape::line(
+        vec![dot_from, bend, Pos2::new(anchor.x - 6.0, anchor.y)],
+        Stroke {
+            width: 1.0,
+            color: Color32::from_rgba_unmultiplied(0x7b, 0x82, 0x8d, 150),
+        },
+    ));
+    p.circle_filled(dot_from, 2.6, MUTED);
+    p.circle_filled(anchor, 3.6, Color32::WHITE);
+    p.circle_stroke(
+        anchor,
+        3.6,
+        Stroke {
+            width: 1.4,
+            color: accent,
         },
     );
 }
@@ -1448,12 +1673,13 @@ pub fn band_slider(
         Pos2::new(rect.min.x, rect.min.y + 30.0),
         Vec2::new(width, 14.0),
     );
+    let rid = Id::new(id);
     let resp = ui.interact(
         Rect::from_min_size(
             Pos2::new(rect.min.x, rect.min.y + 24.0),
             Vec2::new(width, bar.height() + 12.0),
         ),
-        Id::new(id),
+        rid,
         Sense::click_and_drag(),
     );
     if resp.hovered() || resp.dragged() {
@@ -1472,6 +1698,17 @@ pub fn band_slider(
     }
 
     let t = band_t(*value, min, max, log);
+    let hx = bar.min.x + t * bar.width();
+    // 把手位置缓动：DPI 最小步进 50，按格跳会「一顿一顿」，0.022s 把它抹平。
+    let vx = anim::ease(ui, rid.with("hx"), hx, 0.022);
+    let hov = anim::ease_on(
+        ui,
+        rid.with("hv"),
+        resp.hovered() || resp.dragged(),
+        0.03,
+    );
+    let press = anim::ease_on(ui, rid.with("dn"), resp.is_pointer_button_down_on(), 0.015);
+    let rad = 11.0 + 1.5 * hov - 0.6 * press;
     let p = ui.painter();
     let r = bar.height() * 0.5;
     // 圆头色带：逐列裁到圆形轮廓里，避免方角
@@ -1501,23 +1738,22 @@ pub fn band_slider(
         );
     }
 
-    let hx = bar.min.x + t * bar.width();
     // 竖直参考线（气泡 → 色带）
     p.line_segment(
         [
-            Pos2::new(hx, bar.min.y - 16.0),
-            Pos2::new(hx, bar.max.y + 2.0),
+            Pos2::new(vx, bar.min.y - 16.0),
+            Pos2::new(vx, bar.max.y + 2.0),
         ],
         Stroke {
             width: 1.0,
-            color: alpha(ACCENT, 60),
+            color: alpha(ACCENT, (40.0 + 50.0 * hov) as u8),
         },
     );
     // 数值气泡
     let bubble_text = format!("{:.0}", *value);
     let bg = p.layout(bubble_text.clone(), f_small(), ACCENT_STRONG, f32::INFINITY);
     let bw = bg.size().x + 16.0;
-    let bx = (hx - bw * 0.5).clamp(rect.min.x, rect.max.x - bw);
+    let bx = (vx - bw * 0.5).clamp(rect.min.x, rect.max.x - bw);
     let bubble = Rect::from_min_size(Pos2::new(bx, rect.min.y + 1.0), Vec2::new(bw, 22.0));
     p.rect_filled(bubble, round(6.0), Color32::from_rgb(0xe8, 0xf1, 0xff));
     p.galley(
@@ -1526,18 +1762,18 @@ pub fn band_slider(
         ACCENT_STRONG,
     );
     // 把手
-    let center = Pos2::new(hx, bar.center().y);
-    p.circle_filled(center, 11.0, Color32::WHITE);
+    let center = Pos2::new(vx, bar.center().y);
+    p.circle_filled(center, rad, Color32::WHITE);
     p.circle_stroke(
         center,
-        11.0,
+        rad,
         Stroke {
             width: 1.4,
-            color: if resp.hovered() || resp.dragged() {
-                ACCENT_STRONG
-            } else {
-                Color32::from_rgb(0x9a, 0xa0, 0xaa)
-            },
+            color: anim::mix(
+                Color32::from_rgb(0x9a, 0xa0, 0xaa),
+                ACCENT_STRONG,
+                hov,
+            ),
         },
     );
     p.circle_stroke(center, 5.0, Stroke { width: 1.2, color: alpha(ACCENT, 120) });

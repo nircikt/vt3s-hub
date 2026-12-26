@@ -1,3 +1,4 @@
+use crate::anim as anim;
 use crate::app::App;
 use crate::model::{DpiSlot, MAX_DPI, MAX_SLOTS, MIN_DPI};
 use crate::pages::*;
@@ -100,13 +101,15 @@ fn slot_card(app: &mut App, ui: &mut Ui, cw: f32) {
                 if resp.hovered() {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
                 }
+                let hov = anim::ease_on(ui, resp.id.with("hov"), resp.hovered(), 0.03);
                 let p = ui.painter();
                 let (bg, fg) = if is_sel {
                     (ACCENT_SOFT, ACCENT_STRONG)
-                } else if resp.hovered() {
-                    (PANEL_RAISED, TEXT)
                 } else {
-                    (PANEL, MUTED)
+                    (
+                        anim::mix(PANEL, PANEL_RAISED, hov),
+                        anim::mix(MUTED, TEXT, hov),
+                    )
                 };
                 p.rect(
                     rect,
@@ -299,7 +302,8 @@ fn axis_row(
         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
         ui.painter().galley(r.min, g, TEXT);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if button(ui, &format!("{}p", id), "›", Btn::Ghost, 26.0).clicked() {
+            let plus = button(ui, &format!("{}p", id), "›", Btn::Ghost, 26.0);
+            if anim::hold_repeat(ui, &plus, 0.32, 0.028) {
                 newv = (cur + 50).min(MAX_DPI);
             }
             let vg = ui.painter().layout(
@@ -310,7 +314,8 @@ fn axis_row(
             );
             let (vr, _) = ui.allocate_exact_size(vg.size(), Sense::hover());
             ui.painter().galley(vr.min, vg, TEXT);
-            if button(ui, &format!("{}m", id), "‹", Btn::Ghost, 26.0).clicked() {
+            let minus = button(ui, &format!("{}m", id), "‹", Btn::Ghost, 26.0);
+            if anim::hold_repeat(ui, &minus, 0.32, 0.028) {
                 newv = cur.saturating_sub(50).max(MIN_DPI);
             }
         });

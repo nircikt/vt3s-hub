@@ -9,6 +9,7 @@ pub mod params;
 pub mod perf;
 pub mod remap;
 
+use crate::anim as anim;
 use crate::app::App;
 use crate::theme::*;
 use crate::widgets::*;
@@ -202,25 +203,28 @@ pub fn slider_row(
     if minus_resp.hovered() || plus_resp.hovered() {
         ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
     }
-    if minus_resp.clicked() {
+    // 按下立刻走一步；按住 0.35s 后每 0.03s 连发，长距离调整不用狂点。
+    if anim::hold_repeat(ui, &minus_resp, 0.35, 0.03) {
         *value = (*value - step).clamp(min, max);
     }
-    if plus_resp.clicked() {
+    if anim::hold_repeat(ui, &plus_resp, 0.35, 0.03) {
         *value = (*value + step).clamp(min, max);
     }
+    let mh = anim::ease_on(ui, minus_resp.id.with("hov"), minus_resp.hovered(), 0.03);
+    let ph = anim::ease_on(ui, plus_resp.id.with("hov"), plus_resp.hovered(), 0.03);
     let p = ui.painter();
     let lg = p.layout(label.to_string(), f_small(), MUTED, f32::INFINITY);
     p.galley(Pos2::new(rect.min.x, rect.min.y + 4.0), lg, MUTED);
     let vg = p.layout(value_text, f_small(), TEXT, f32::INFINITY);
     p.galley(value_pos, vg, TEXT);
     for (r, sym, hot) in [
-        (minus_rect, "-", minus_resp.hovered()),
-        (plus_rect, "+", plus_resp.hovered()),
+        (minus_rect, "-", mh),
+        (plus_rect, "+", ph),
     ] {
         p.rect_filled(
             r,
             round(7.0),
-            if hot { accent_soft(40) } else { PANEL_RAISED },
+            anim::mix(PANEL_RAISED, accent_soft(40), hot),
         );
         let g = p.layout(sym.to_string(), f_small(), TEXT, f32::INFINITY);
         p.galley(
@@ -267,17 +271,21 @@ pub fn switch_row(
 /// 小块可选项（chip）
 pub fn chip(ui: &mut Ui, id: &str, label: &str, selected: bool, w: f32, h: f32) -> bool {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-    let resp = ui.interact(rect, egui::Id::new(id), Sense::click());
+    let cid = Id::new(id);
+    let resp = ui.interact(rect, cid, Sense::click());
     if resp.hovered() {
         ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
     }
+    let hov = anim::ease_on(ui, cid.with("hov"), resp.hovered(), 0.03);
     let p = ui.painter();
     let (bg, fg, border) = if selected {
         (accent_soft(26), ACCENT_STRONG, alpha(ACCENT, 120))
-    } else if resp.hovered() {
-        (PANEL_RAISED, TEXT, BORDER)
     } else {
-        (PANEL, MUTED, BORDER_SOFT)
+        (
+            anim::mix(PANEL, PANEL_RAISED, hov),
+            anim::mix(MUTED, TEXT, hov),
+            anim::mix(BORDER_SOFT, BORDER, hov),
+        )
     };
     p.rect(
         rect,
