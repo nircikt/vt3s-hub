@@ -10,7 +10,6 @@ repository = "https://github.com/nircikt/vt3s-hub"
 [dependencies]
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
 tray-icon = { version = "0.27", default-features = false }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls"] }
 
 [profile.release]
 opt-level = 3

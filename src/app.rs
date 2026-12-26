@@ -106,8 +106,6 @@ pub struct App {
     pub tray: Option<crate::tray::AppTray>,
     #[cfg(windows)]
     pub tray_icon_state: (i32, bool),
-    #[cfg(windows)]
-    pub tray_native_text: String,
 }
 
 impl App {
@@ -174,8 +172,6 @@ impl App {
             tray: crate::tray::AppTray::new("VT3S HUB · 电量 —"),
             #[cfg(windows)]
             tray_icon_state: (-2, false),
-            #[cfg(windows)]
-            tray_native_text: "电量 —".to_string(),
         }
     }
 
@@ -259,10 +255,6 @@ impl eframe::App for App {
                         let _ = tray.set_icon(icon);
                     }
                 }
-            }
-            if self.tray_native_text != text {
-                self.tray_native_text = text.clone();
-                crate::tray::set_native_tray_tooltip(APP_NAME, &text);
             }
         }
         // 与官方 A HUB 一致：设置一改就自动下发，不需要「应用到鼠标」按钮

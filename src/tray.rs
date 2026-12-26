@@ -1,5 +1,5 @@
-//! Windows 系统托盘：常驻官方图标，图标右下角直接显示实时电量数字（一眼可见）。
-//! 不依赖悬停提示：64x64 官方鼠标图标 + 深色电量角标（充电中绿色，未知显示 ?）。
+//! Windows 系统托盘：32x32 左半官方鼠标轮廓 + 右半大号电量数字（一眼可见）。
+//! 只通过 Shell_NotifyIcon 更新本进程托盘项，不向 Explorer 的任务栏控件跨进程发消息。
 
 use std::sync::Mutex;
 use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
@@ -177,62 +177,3 @@ fn draw_digits_5x7(rgba: &mut [u8], stride: i32, text: &str, x: i32, y: i32, sca
     }
 }
 
-/// Windows 通知区域「显示隐藏的图标」中附着的原生 tooltip 文本。
-/// 通过遍历 Shell_TrayWnd -> TrayNotifyWnd -> SysPager -> ToolbarWindow32，
-/// 读取每个按钮的 TB_GETTEXTW，找出本应用的托盘项并写入电量文本。
-#[cfg(windows)]
-pub fn set_native_tray_tooltip(app_name: &str, battery_text: &str) {
-    use windows_sys::Win32::Foundation::LPARAM;
-    use windows_sys::Win32::UI::Controls::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let wide = |s: &str| -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    };
-    unsafe {
-        let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
-        if tray.is_null() {
-            return;
-        }
-        let notify = FindWindowExW(tray, std::ptr::null_mut(), wide("TrayNotifyWnd").as_ptr(), std::ptr::null());
-        if notify.is_null() {
-            return;
-        }
-        let mut pager = FindWindowExW(notify, std::ptr::null_mut(), wide("SysPager").as_ptr(), std::ptr::null());
-        if pager.is_null() {
-            pager = notify;
-        }
-        let mut bar = FindWindowExW(pager, std::ptr::null_mut(), wide("ToolbarWindow32").as_ptr(), std::ptr::null());
-        while !bar.is_null() {
-            let count = SendMessageW(bar, TB_BUTTONCOUNT, 0, 0) as i32;
-            for i in 0..count {
-                let mut info: TBBUTTON = std::mem::zeroed();
-                if SendMessageW(bar, TB_GETBUTTON, i as usize, &mut info as *mut _ as LPARAM) == 0 {
-                    continue;
-                }
-                let mut buf = [0u16; 256];
-                let mut tc: TBBUTTONINFOW = std::mem::zeroed();
-                tc.cbSize = std::mem::size_of::<TBBUTTONINFOW>() as u32;
-                tc.dwMask = TBIF_TEXT;
-                tc.pszText = buf.as_mut_ptr();
-                tc.cchText = buf.len() as i32;
-                let len = SendMessageW(bar, TB_GETBUTTONINFOW, info.idCommand as usize, &mut tc as *mut _ as LPARAM) as usize;
-                if len == 0 || len >= buf.len() {
-                    continue;
-                }
-                let cur = String::from_utf16_lossy(&buf[..len]);
-                if !cur.contains(app_name) {
-                    continue;
-                }
-                let desired = format!("{} · {}", app_name, battery_text);
-                let mut desired_wide = wide(&desired);
-                let mut tc2: TBBUTTONINFOW = std::mem::zeroed();
-                tc2.cbSize = std::mem::size_of::<TBBUTTONINFOW>() as u32;
-                tc2.dwMask = TBIF_TEXT;
-                tc2.pszText = desired_wide.as_mut_ptr();
-                SendMessageW(bar, TB_SETBUTTONINFOW, info.idCommand as usize, &mut tc2 as *mut _ as LPARAM);
-                return;
-            }
-            bar = FindWindowExW(pager, bar, wide("ToolbarWindow32").as_ptr(), std::ptr::null());
-        }
-    }
-}

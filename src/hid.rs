@@ -994,21 +994,18 @@ pub fn spawn_status_reader(
                         _ => {}
                     }
                 }
-            if got && read as usize >= 9 {
-                if let Ok(path) = std::env::var("VT3S_STATUS_DUMP") {
-                    use std::io::Write;
-                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                        let hex: String = buf[..read as usize]
-                            .iter()
-                            .map(|b| format!("{:02X}", b))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        let _ = writeln!(f, "{}", hex);
-                    }
-                }
-            }
                 if got && read as usize >= 9 && buf[0] == REPORT_ID_STATUS {
                     if let Some(st) = parse_status(&buf[..read as usize]) {
+                        let changed = {
+                            let guard = out.lock().ok();
+                            guard
+                                .map(|g| {
+                                    g.battery != st.battery
+                                        || g.charging != st.charging
+                                        || g.connection != st.connection
+                                })
+                                .unwrap_or(true)
+                        };
                         if let Ok(mut guard) = out.lock() {
                             let slot = guard.dpi_slot;
                             let x = guard.dpi_x;
@@ -1025,7 +1022,10 @@ pub fn spawn_status_reader(
                                 guard.dpi_y = y;
                             }
                         }
-                        repaint();
+                        // 只有电量/充电/链路真的变化时才请求重绘，避免约 3 秒一帧状态包让窗口闪屏
+                        if changed {
+                            repaint();
+                        }
                     }
                 } else {
                 // 超时后主动 SetEvent，保证下一轮 overlapped 读取能重新挂上；
