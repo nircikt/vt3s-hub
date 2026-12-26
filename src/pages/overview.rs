@@ -7,6 +7,23 @@ use eframe::egui::{self, Align, Layout, Pos2, Rect, Sense, Ui, Vec2};
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let connected = app.snap.is_some();
+    // 握手/读快照要几秒，只有真的连接失败才报「未检测到设备」；
+    // 刚启动的头两秒一律按「正在连接」处理。
+    let (link_connected, link_error) = match app.link.state.lock() {
+        Ok(s) => (s.connected, s.error.is_some()),
+        Err(_) => (false, false),
+    };
+    // 设备句柄已经打开（link_connected）但快照还没读完，也算「正在连接」，
+    // 不能因为读寄存器慢两秒就报「未检测到设备」。
+    let warming = !connected
+        && (link_connected || (!link_error && app.opened.elapsed().as_secs_f32() < 2.5));
+    let (badge_text, badge_tone) = if connected {
+        ("板载已连接", Tone::Ok)
+    } else if warming {
+        ("正在连接…", Tone::Neutral)
+    } else {
+        ("未检测到设备", Tone::Bad)
+    };
     heading(
         app,
         ui,
@@ -14,10 +31,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         "device overview",
         "概览",
         "设备状态、电量、当前档位与固件的一屏总览。",
-        Some((
-            if connected { "板载已连接" } else { "未检测到设备" },
-            if connected { Tone::Ok } else { Tone::Bad },
-        )),
+        Some((badge_text, badge_tone)),
     );
     ui.add_space(14.0);
 

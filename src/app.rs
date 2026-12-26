@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.13";
+pub const APP_VERSION: &str = "1.0.14";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -99,6 +99,8 @@ pub struct App {
     pub shot_page: Page,
     pub shot_delay: f64,
     pub frames: u32,
+    /// 进程启动时刻：用于区分「刚打开还在连接」和「真的没插设备」
+    pub opened: std::time::Instant,
     /// A HUB 式即时生效：草稿变化后待写入的防抖计时（秒）
     pub apply_at: Option<f64>,
     /// 最近一次已下发的设置，避免同一份草稿重复写入
@@ -172,6 +174,7 @@ impl App {
             shot_page: page,
             shot_delay,
             frames: 0,
+            opened: std::time::Instant::now(),
             apply_at: None,
             last_applied: None,
             #[cfg(windows)]

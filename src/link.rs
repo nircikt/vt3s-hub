@@ -187,7 +187,13 @@ fn worker(
                 if bridge.is_none() {
                     Job::Connect
                 } else {
-                    continue;
+                    // 快照读失败时（设备忙/被 A HUB 抢占）不要停在空界面，隔一会再读
+                    let need = state.lock().map(|s| s.snap.is_none()).unwrap_or(false);
+                    if need {
+                        Job::Refresh
+                    } else {
+                        continue;
+                    }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,

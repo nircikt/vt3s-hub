@@ -3,7 +3,7 @@
 ; 产物：..\dist\VT3S-HUB-{#MyAppVersion}-Setup.exe
 
 #define MyAppName "VT3S HUB"
-#define MyAppVersion "1.0.13"
+#define MyAppVersion "1.0.14"
 #define MyAppPublisher "nircikt"
 #define MyAppExeName "vt3s-hub.exe"
 
