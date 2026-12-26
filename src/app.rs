@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "1.0.1";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -81,17 +81,20 @@ pub struct App {
     pub offset_filter: OffsetFilter,
     pub offset_enabled: bool,
     pub dpi_sel: usize,
+    pub dpi_independent: bool,
     pub remap_key: usize,
     pub remap_mode: usize,
     pub remap_tab: usize,
     #[allow(dead_code)]
     pub param_tab: usize,
+    pub debounce_tab: usize,
     pub system_speed: f32,
     #[allow(dead_code)]
     pub scale: f32,
     pub show_log: bool,
     /// 调试用：--shot <path.ppm> 截一张图后退出；--page N 直接打开第 N 页
     pub shot: Option<String>,
+    pub shot_page: Page,
     pub shot_delay: f64,
     pub frames: u32,
 }
@@ -141,14 +144,17 @@ impl App {
             offset_filter: OffsetFilter::new(OffsetConfig::default()),
             offset_enabled: true,
             dpi_sel: 0,
+            dpi_independent: false,
             remap_key: 0,
             remap_mode: 0,
             remap_tab: 0,
             param_tab: 0,
+            debounce_tab: 0,
             system_speed: 10.0,
             scale: 1.0,
             show_log: false,
             shot,
+            shot_page: page,
             shot_delay,
             frames: 0,
         }
@@ -170,6 +176,10 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 截图自检时锁死页面：窗口若被真实鼠标点到侧栏，也不影响这一张图的页码
+        if self.shot.is_some() {
+            self.page = self.shot_page;
+        }
         let now = ctx.input(|i| i.time);
         self.fps = ctx.input(|i| i.stable_dt).recip().min(240.0);
 
@@ -185,6 +195,7 @@ impl eframe::App for App {
         if self.loaded_epoch != epoch {
             if let Some(snap) = self.snap.clone() {
                 self.edit = Settings::from_snap(&snap);
+                self.dpi_independent = self.edit.slots.iter().any(|s| s.x != s.y);
                 self.dpi_sel = self.edit.active_index;
                 self.loaded_epoch = epoch;
                 self.epoch_seen = epoch;
@@ -298,7 +309,11 @@ impl eframe::App for App {
                 ui.painter()
                     .circle_filled(Pos2::new(footer.min.x + 14.0, footer.min.y + 20.0), 4.0, dot_color);
                 let state_text = if connected {
-                    format!("已连接 · {:04X}", self.link.state.lock().map(|s| s.pid).unwrap_or(0))
+                    format!(
+                        "已连接 · {:04X} · {}",
+                        self.link.state.lock().map(|s| s.pid).unwrap_or(0),
+                        battery_text(&self.live)
+                    )
                 } else {
                     "未检测到设备".to_string()
                 };

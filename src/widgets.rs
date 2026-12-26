@@ -789,3 +789,207 @@ pub fn placeholder(marker: &str) -> Align2 {
     let _ = marker;
     Align2::LEFT_TOP
 }
+
+// ---------------------------------------------------------------- 色带滑杆（官方 A HUB 风格）
+/// 四段色带的采样色：浅蓝 → 草绿 → 暖黄 → 米白 → 灰
+fn grad_at(t: f32) -> Color32 {
+    const STOPS: [(f32, [u8; 3]); 5] = [
+        (0.00, [0x7c, 0xc8, 0xff]),
+        (0.30, [0x9f, 0xe0, 0x6b]),
+        (0.55, [0xff, 0xe2, 0x8a]),
+        (0.80, [0xff, 0xf4, 0xd6]),
+        (1.00, [0xf1, 0xf2, 0xf5]),
+    ];
+    let t = t.clamp(0.0, 1.0);
+    for w in STOPS.windows(2) {
+        let (t0, c0) = w[0];
+        let (t1, c1) = w[1];
+        if t <= t1 {
+            let k = if (t1 - t0).abs() < 1e-6 {
+                0.0
+            } else {
+                (t - t0) / (t1 - t0)
+            };
+            let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * k).round() as u8;
+            return Color32::from_rgb(m(c0[0], c1[0]), m(c0[1], c1[1]), m(c0[2], c1[2]));
+        }
+    }
+    Color32::from_rgb(0xf1, 0xf2, 0xf5)
+}
+
+fn band_t(value: f32, min: f32, max: f32, log: bool) -> f32 {
+    if log {
+        let lo = min.max(1.0).ln();
+        let hi = max.max(min + 1.0).ln();
+        ((value.max(1.0).ln() - lo) / (hi - lo)).clamp(0.0, 1.0)
+    } else {
+        ((value - min) / (max - min).max(1e-6)).clamp(0.0, 1.0)
+    }
+}
+
+fn band_value(t: f32, min: f32, max: f32, step: f32, log: bool) -> f32 {
+    let raw = if log {
+        let lo = min.max(1.0).ln();
+        let hi = max.max(min + 1.0).ln();
+        (lo + t * (hi - lo)).exp()
+    } else {
+        min + t * (max - min)
+    };
+    let snapped = if step > 0.0 {
+        (raw / step).round() * step
+    } else {
+        raw
+    };
+    snapped.clamp(min, max)
+}
+
+/// 官方 A HUB 的 DPI 条：色带 + 把手 + 数值气泡 + 刻度尺。
+pub fn band_slider(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    ticks: &[f32],
+    width: f32,
+    log: bool,
+) -> SliderOut {
+    let h = 84.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    let bar = Rect::from_min_size(
+        Pos2::new(rect.min.x, rect.min.y + 30.0),
+        Vec2::new(width, 14.0),
+    );
+    let resp = ui.interact(
+        Rect::from_min_size(
+            Pos2::new(rect.min.x, rect.min.y + 24.0),
+            Vec2::new(width, bar.height() + 12.0),
+        ),
+        Id::new(id),
+        Sense::click_and_drag(),
+    );
+    if resp.hovered() || resp.dragged() {
+        ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
+    }
+    let mut changed = false;
+    if resp.dragged() || resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.x - bar.min.x) / bar.width().max(1.0)).clamp(0.0, 1.0);
+            let v = band_value(t, min, max, step, log);
+            if (v - *value).abs() > 1e-4 {
+                *value = v;
+                changed = true;
+            }
+        }
+    }
+
+    let t = band_t(*value, min, max, log);
+    let p = ui.painter();
+    let r = bar.height() * 0.5;
+    // 圆头色带：逐列裁到圆形轮廓里，避免方角
+    let step_px = 2.0;
+    let cols = (bar.width() / step_px).ceil() as i32;
+    for i in 0..cols {
+        let x0 = bar.min.x + i as f32 * step_px;
+        let x1 = (x0 + step_px).min(bar.max.x);
+        let tt = ((x0 + x1) * 0.5 - bar.min.x) / bar.width().max(1.0);
+        let mut half = r;
+        let dx = (r - ((x0 + x1) * 0.5 - bar.min.x)).max(0.0);
+        if x0 < bar.min.x + r {
+            half = (r * r - dx * dx).max(0.0).sqrt() * 0.92 + 0.6;
+        }
+        let dxx = ((x0 + x1) * 0.5) - (bar.max.x - r);
+        if dxx > 0.0 {
+            half = (r * r - dxx * dxx).max(0.0).sqrt() * 0.92 + 0.6;
+        }
+        let c = grad_at(tt);
+        p.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(x0, bar.center().y - half),
+                Pos2::new(x1, bar.center().y + half),
+            ),
+            0.0,
+            c,
+        );
+    }
+
+    let hx = bar.min.x + t * bar.width();
+    // 竖直参考线（气泡 → 色带）
+    p.line_segment(
+        [
+            Pos2::new(hx, bar.min.y - 16.0),
+            Pos2::new(hx, bar.max.y + 2.0),
+        ],
+        Stroke {
+            width: 1.0,
+            color: alpha(ACCENT, 60),
+        },
+    );
+    // 数值气泡
+    let bubble_text = format!("{:.0}", *value);
+    let bg = p.layout(bubble_text.clone(), f_small(), ACCENT_STRONG, f32::INFINITY);
+    let bw = bg.size().x + 16.0;
+    let bx = (hx - bw * 0.5).clamp(rect.min.x, rect.max.x - bw);
+    let bubble = Rect::from_min_size(Pos2::new(bx, rect.min.y + 1.0), Vec2::new(bw, 22.0));
+    p.rect_filled(bubble, round(6.0), Color32::from_rgb(0xe8, 0xf1, 0xff));
+    p.galley(
+        Pos2::new(bubble.center().x - bg.size().x * 0.5, bubble.center().y - bg.size().y * 0.5),
+        bg,
+        ACCENT_STRONG,
+    );
+    // 把手
+    let center = Pos2::new(hx, bar.center().y);
+    p.circle_filled(center, 11.0, Color32::WHITE);
+    p.circle_stroke(
+        center,
+        11.0,
+        Stroke {
+            width: 1.4,
+            color: if resp.hovered() || resp.dragged() {
+                ACCENT_STRONG
+            } else {
+                Color32::from_rgb(0x9a, 0xa0, 0xaa)
+            },
+        },
+    );
+    p.circle_stroke(center, 5.0, Stroke { width: 1.2, color: alpha(ACCENT, 120) });
+
+    // 刻度尺
+    let ty = bar.max.y + 6.0;
+    let mut last_label_x = f32::NEG_INFINITY;
+    for v in ticks {
+        if *v < min - 0.5 || *v > max + 0.5 {
+            continue;
+        }
+        let tx = bar.min.x + band_t(*v, min, max, log) * bar.width();
+        let active = (*v - *value).abs() < (step.max(1.0) * 0.5);
+        p.line_segment(
+            [
+                Pos2::new(tx, ty),
+                Pos2::new(tx, ty + if active { 7.0 } else { 4.0 }),
+            ],
+            Stroke {
+                width: 1.0,
+                color: if active { ACCENT } else { BORDER },
+            },
+        );
+        let label = format!("{:.0}", v);
+        let lg = p.layout(
+            label,
+            FontId::proportional(10.0),
+            if active { TEXT } else { FAINT },
+            f32::INFINITY,
+        );
+        let lx = (tx - lg.size().x * 0.5).clamp(rect.min.x, rect.max.x - lg.size().x);
+        if lx - last_label_x > 30.0 {
+            p.galley(Pos2::new(lx, ty + 9.0), lg, FAINT);
+            last_label_x = lx;
+        }
+    }
+
+    SliderOut {
+        response: resp,
+        changed,
+    }
+}

@@ -1,9 +1,12 @@
 use crate::app::App;
-use crate::model::{DpiSlot, MAX_SLOTS, MAX_DPI, MIN_DPI};
+use crate::model::{DpiSlot, MAX_DPI, MAX_SLOTS, MIN_DPI};
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{self, Pos2, Sense, Ui, Vec2};
+use eframe::egui::{self, Align, Id, Layout, Pos2, Rect, Sense, Ui, Vec2};
+
+/// 官方 A HUB 的刻度：400 → 6400
+const TICKS: [f32; 7] = [400.0, 800.0, 1200.0, 1600.0, 2400.0, 3200.0, 6400.0];
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let connected = app.snap.is_some();
@@ -21,187 +24,31 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     );
     ui.add_space(14.0);
 
+    if app.edit.slots.is_empty() {
+        app.edit.slots.push(DpiSlot::default());
+    }
     if app.dpi_sel >= app.edit.slots.len() {
-        app.dpi_sel = app.edit.slots.len().saturating_sub(1);
+        app.dpi_sel = app.edit.slots.len() - 1;
     }
     let sel = app.dpi_sel;
+    let indep = app.dpi_independent;
+    let card_h = if indep { 372.0 } else { 300.0 };
 
-    let h1 = 344.0;
     cols2(
         ui,
         app,
         w,
         GAP,
-        h1,
-        0.44,
-        |app, ui, cw| {
-            card(ui, Vec2::new(cw, h1), |ui| {
-                let iw = inner(cw);
-                card_head(
-                    ui,
-                    iw,
-                    "档位",
-                    &format!("{} / {} 档", app.edit.slots.len(), MAX_SLOTS),
-                );
-                ui.add_space(10.0);
-                let rows = app.edit.slots.len();
-                for i in 0..rows {
-                    let slot = app.edit.slots[i];
-                    let label = format!("档 {}    {} × {}", i + 1, slot.x, slot.y);
-                    let is_sel = i == sel;
-                    let active = i == app.edit.active_index;
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(iw, 32.0), Sense::hover());
-                    let resp = ui.interact(rect, egui::Id::new(("slot", i)), Sense::click());
-                    if resp.hovered() {
-                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
-                    }
-                    let p = ui.painter();
-                    let (bg, fg, border) = if is_sel {
-                        (accent_soft(24), ACCENT_STRONG, alpha(ACCENT, 110))
-                    } else if resp.hovered() {
-                        (PANEL_RAISED, TEXT, BORDER)
-                    } else {
-                        (PANEL, MUTED, BORDER_SOFT)
-                    };
-                    p.rect(
-                        rect,
-                        round(R_XS + 2.0),
-                        bg,
-                        egui::Stroke {
-                            width: 1.0,
-                            color: border,
-                        },
-                    );
-                    let g = p.layout(label, f_small(), fg, f32::INFINITY);
-                    p.galley(
-                        Pos2::new(rect.min.x + 12.0, rect.center().y - g.size().y * 0.5),
-                        g,
-                        fg,
-                    );
-                    if active {
-                        let tag = p.layout("生效中".to_string(), f_tiny(), OK, f32::INFINITY);
-                        p.galley(
-                            Pos2::new(
-                                rect.max.x - tag.size().x - 12.0,
-                                rect.center().y - tag.size().y * 0.5,
-                            ),
-                            tag,
-                            OK,
-                        );
-                    }
-                    if resp.clicked() {
-                        app.dpi_sel = i;
-                    }
-                    ui.add_space(6.0);
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let can_add = app.edit.slots.len() < MAX_SLOTS;
-                    if button(ui, "addslot", "＋ 增加档位", Btn::Ghost, 108.0).clicked() && can_add {
-                        let last = *app.edit.slots.last().unwrap();
-                        app.edit.slots.push(DpiSlot {
-                            x: (last.x as f32 * 2.0).min(MAX_DPI as f32) as u16,
-                            y: (last.y as f32 * 2.0).min(MAX_DPI as f32) as u16,
-                        });
-                        app.mark_dirty();
-                    }
-                    ui.add_space(8.0);
-                    let can_del = app.edit.slots.len() > 1;
-                    if button(ui, "delslot", "－ 删除末档", Btn::Ghost, 108.0).clicked() && can_del {
-                        app.edit.slots.pop();
-                        if app.edit.active_index >= app.edit.slots.len() {
-                            app.edit.active_index = app.edit.slots.len() - 1;
-                        }
-                        app.dpi_sel = app.dpi_sel.min(app.edit.slots.len() - 1);
-                        app.mark_dirty();
-                    }
-                });
-            });
-        },
-        |app, ui, cw| {
-            card(ui, Vec2::new(cw, h1), |ui| {
-                let iw = inner(cw);
-                card_head(ui, iw, &format!("档 {} 编辑", sel + 1), "即时生效于编辑区");
-                ui.add_space(6.0);
-                para(
-                    ui,
-                    "X / Y 可独立设置（双轴不对称 DPI）。改完点顶栏「应用到鼠标」写入 0x88 / 0xC8 两张表。",
-                    f_tiny(),
-                    FAINT,
-                    iw,
-                );
-                ui.add_space(14.0);
-
-                let mut xv = app.edit.slots[sel].x as f32;
-                slider_row(
-                    ui,
-                    "dpix",
-                    "X 轴 DPI",
-                    &mut xv,
-                    MIN_DPI as f32,
-                    MAX_DPI as f32,
-                    50.0,
-                    iw,
-                    |v| format!("{:.0}", v),
-                );
-                if xv != app.edit.slots[sel].x as f32 {
-                    app.edit.slots[sel].x = xv as u16;
-                    app.mark_dirty();
-                }
-                ui.add_space(8.0);
-                let mut yv = app.edit.slots[sel].y as f32;
-                slider_row(
-                    ui,
-                    "dpiy",
-                    "Y 轴 DPI",
-                    &mut yv,
-                    MIN_DPI as f32,
-                    MAX_DPI as f32,
-                    50.0,
-                    iw,
-                    |v| format!("{:.0}", v),
-                );
-                if yv != app.edit.slots[sel].y as f32 {
-                    app.edit.slots[sel].y = yv as u16;
-                    app.mark_dirty();
-                }
-                ui.add_space(10.0);
-                let mut same = app.edit.slots[sel].x == app.edit.slots[sel].y;
-                let resp = ui.horizontal(|ui| {
-                    let r = switch(ui, "syncxy", &mut same);
-                    ui.add_space(8.0);
-                    let g = ui
-                        .painter()
-                        .layout("XY 同步".to_string(), f_small(), TEXT, f32::INFINITY);
-                    let (rr, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                    ui.painter().galley(rr.min, g, TEXT);
-                    r
-                });
-                if resp.inner.changed() && same {
-                    let x = app.edit.slots[sel].x;
-                    app.edit.slots[sel].y = x;
-                    app.mark_dirty();
-                }
-                ui.add_space(10.0);
-                rule(ui, iw);
-                let is_active = sel == app.edit.active_index;
-                if !is_active
-                    && button(ui, "setactive", "把这个档位设为当前生效", Btn::Soft, iw.min(220.0))
-                        .clicked()
-                {
-                    app.edit.active_index = sel;
-                    app.mark_dirty();
-                }
-                if is_active {
-                    tinted(ui, "这一档就是鼠标上正在使用的档位", OK);
-                }
-            });
-        },
+        card_h,
+        0.27,
+        |app, ui, cw| slot_card(app, ui, cw, card_h),
+        |app, ui, cw| edit_card(app, ui, cw, card_h, sel, indep),
     );
+
     ui.add_space(GAP);
 
     // ---------- 档位总表
-    let h2h = 156.0;
+    let h2h = 148.0;
     card(ui, Vec2::new(w, h2h), |ui| {
         let iw = inner(w);
         card_head(ui, iw, "档位表", "寄存器 0x96 / 0x88 / 0xC8");
@@ -225,4 +72,269 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             "写入顺序固定为：DPI 表 X → DPI 表 Y → 档位数 → 当前档位。每一笔写完都会回读校验，任一项不一致立即停止。",
         );
     });
+}
+
+/// 左卡：DPI 档位列表（点一下切到该档编辑，绿点＝当前生效档）
+fn slot_card(app: &mut App, ui: &mut Ui, cw: f32, h: f32) {
+    card(ui, Vec2::new(cw, h), |ui| {
+        let iw = inner(cw);
+        card_head(
+            ui,
+            iw,
+            "DPI 档位",
+            &format!("{} / {}", app.edit.slots.len(), MAX_SLOTS),
+        );
+        ui.add_space(14.0);
+        let gap = 8.0;
+        let pill_w = ((iw - gap) * 0.5).floor().max(70.0);
+        let pill_h = 40.0;
+        let n = app.edit.slots.len();
+        let mut i = 0usize;
+        while i < n {
+            ui.horizontal(|ui| {
+                for k in 0..2usize {
+                    let idx = i + k;
+                    if idx >= n {
+                        return;
+                    }
+                    let val = app.edit.slots[idx].x;
+                    let is_sel = idx == app.dpi_sel;
+                    let is_active = idx == app.edit.active_index;
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::hover());
+                    let resp = ui.interact(rect, Id::new(("dpipill", idx)), Sense::click());
+                    if resp.hovered() {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                    }
+                    let p = ui.painter();
+                    let (bg, fg) = if is_sel {
+                        (ACCENT_SOFT, ACCENT_STRONG)
+                    } else if resp.hovered() {
+                        (PANEL_RAISED, TEXT)
+                    } else {
+                        (PANEL, MUTED)
+                    };
+                    p.rect(
+                        rect,
+                        round(R_SM),
+                        bg,
+                        egui::Stroke {
+                            width: 1.0,
+                            color: if is_sel {
+                                alpha(ACCENT, 90)
+                            } else {
+                                BORDER_SOFT
+                            },
+                        },
+                    );
+                    let g = p.layout(
+                        val.to_string(),
+                        egui::FontId::proportional(14.5),
+                        fg,
+                        f32::INFINITY,
+                    );
+                    p.galley(
+                        Pos2::new(
+                            rect.center().x - g.size().x * 0.5,
+                            rect.center().y - g.size().y * 0.5,
+                        ),
+                        g,
+                        fg,
+                    );
+                    if is_active {
+                        p.circle_filled(Pos2::new(rect.max.x - 9.0, rect.min.y + 9.0), 2.5, OK);
+                    }
+                    if resp.clicked() {
+                        app.dpi_sel = idx;
+                    }
+                    ui.add_space(gap);
+                }
+            });
+            ui.add_space(gap);
+            i += 2;
+        }
+
+        ui.add_space(6.0);
+        let can_add = app.edit.slots.len() < MAX_SLOTS;
+        if button(ui, "addslot", "＋ 新增档位", Btn::Ghost, iw).clicked() && can_add {
+            let last = *app.edit.slots.last().unwrap();
+            let nx = ((last.x as f32 * 2.0) as u16).clamp(MIN_DPI, MAX_DPI);
+            let ny = ((last.y as f32 * 2.0) as u16).clamp(MIN_DPI, MAX_DPI);
+            app.edit.slots.push(DpiSlot { x: nx, y: ny });
+            app.dpi_sel = app.edit.slots.len() - 1;
+            app.mark_dirty();
+        }
+        ui.add_space(4.0);
+        let can_del = app.edit.slots.len() > 1;
+        if button(ui, "delslot", "－ 删除当前档", Btn::Ghost, iw).clicked() && can_del {
+            app.edit.slots.remove(sel_index(app));
+            if app.edit.active_index >= app.edit.slots.len() {
+                app.edit.active_index = app.edit.slots.len() - 1;
+            }
+            app.dpi_sel = app.dpi_sel.min(app.edit.slots.len() - 1);
+            app.mark_dirty();
+        }
+    });
+}
+
+fn sel_index(app: &App) -> usize {
+    app.dpi_sel.min(app.edit.slots.len().saturating_sub(1))
+}
+
+/// 右卡：色带滑杆（官方 A HUB 同款交互）
+fn edit_card(app: &mut App, ui: &mut Ui, cw: f32, h: f32, sel: usize, indep: bool) {
+    card(ui, Vec2::new(cw, h), |ui| {
+        let iw = inner(cw);
+
+        // 头部：标题 + 右侧「独立 XY」开关
+        let (hrect, _) = ui.allocate_exact_size(Vec2::new(iw, 24.0), Sense::hover());
+        {
+            let p = ui.painter();
+            let g = p.layout(
+                format!("档 {} DPI 设置", sel + 1),
+                egui::FontId::proportional(FS_H2),
+                TEXT,
+                f32::INFINITY,
+            );
+            p.galley(
+                Pos2::new(hrect.min.x, hrect.center().y - g.size().y * 0.5),
+                g,
+                TEXT,
+            );
+            let lg = p.layout(
+                "横向X轴与纵向Y轴独立设置".to_string(),
+                f_tiny(),
+                MUTED,
+                f32::INFINITY,
+            );
+            p.galley(
+                Pos2::new(
+                    hrect.max.x - lg.size().x - 46.0,
+                    hrect.center().y - lg.size().y * 0.5,
+                ),
+                lg,
+                MUTED,
+            );
+        }
+        let sw_rect = Rect::from_min_size(
+            Pos2::new(hrect.max.x - 40.0, hrect.center().y - 11.0),
+            Vec2::new(40.0, 22.0),
+        );
+        let mut indep_local = indep;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(sw_rect)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                switch(ui, "dpiindep", &mut indep_local);
+            },
+        );
+        if indep_local != indep {
+            app.dpi_independent = indep_local;
+            if !indep_local {
+                let x = app.edit.slots[sel].x;
+                app.edit.slots[sel].y = x;
+            }
+            app.mark_dirty();
+        }
+
+        ui.add_space(14.0);
+
+        // X 轴
+        axis_row(app, ui, "dpix", "X 轴 DPI", sel, true, iw, indep);
+        if indep {
+            ui.add_space(10.0);
+            axis_row(app, ui, "dpiy", "Y 轴 DPI", sel, false, iw, indep);
+        }
+
+        ui.add_space(12.0);
+        rule(ui, iw);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let is_active = sel == app.edit.active_index;
+            if is_active {
+                tinted(ui, "这一档就是鼠标上正在使用的档位", OK);
+            } else if button(ui, "setactive", "把这个档位设为当前生效", Btn::Soft, 200.0).clicked()
+            {
+                app.edit.active_index = sel;
+                app.mark_dirty();
+            }
+        });
+        ui.add_space(6.0);
+        tinted(
+            ui,
+            &format!(
+                "写入 0x88 / 0xC8：{} × {}",
+                app.edit.slots[sel].x, app.edit.slots[sel].y
+            ),
+            FAINT,
+        );
+    });
+}
+
+/// 一行：轴标签 + 步进器 + 色带滑杆
+fn axis_row(
+    app: &mut App,
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    sel: usize,
+    is_x: bool,
+    iw: f32,
+    indep: bool,
+) {
+    let cur = if is_x {
+        app.edit.slots[sel].x
+    } else {
+        app.edit.slots[sel].y
+    };
+    let mut newv = cur;
+    ui.horizontal(|ui| {
+        let g = ui
+            .painter()
+            .layout(label.to_string(), f_small(), TEXT, f32::INFINITY);
+        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+        ui.painter().galley(r.min, g, TEXT);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, &format!("{}p", id), "›", Btn::Ghost, 26.0).clicked() {
+                newv = (cur + 50).min(MAX_DPI);
+            }
+            let vg = ui.painter().layout(
+                format!("{}", cur),
+                egui::FontId::proportional(13.0),
+                TEXT,
+                f32::INFINITY,
+            );
+            let (vr, _) = ui.allocate_exact_size(vg.size(), Sense::hover());
+            ui.painter().galley(vr.min, vg, TEXT);
+            if button(ui, &format!("{}m", id), "‹", Btn::Ghost, 26.0).clicked() {
+                newv = cur.saturating_sub(50).max(MIN_DPI);
+            }
+        });
+    });
+
+    let mut v = newv as f32;
+    band_slider(
+        ui,
+        id,
+        &mut v,
+        MIN_DPI as f32,
+        MAX_DPI as f32,
+        50.0,
+        &TICKS,
+        iw,
+        true,
+    );
+    let vv = (v.round() as u16).clamp(MIN_DPI, MAX_DPI);
+    if vv != cur {
+        if is_x {
+            app.edit.slots[sel].x = vv;
+            if !indep {
+                app.edit.slots[sel].y = vv;
+            }
+        } else {
+            app.edit.slots[sel].y = vv;
+        }
+        app.mark_dirty();
+    }
 }

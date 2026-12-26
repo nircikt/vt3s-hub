@@ -718,10 +718,28 @@ impl Hid {
         ))
     }
 
+    /// 重试读：刚握完手或设备正忙时第一帧很容易丢应答，多试几次再报错
+    fn read_retry(&self, bank: u8, addr: u8, len: usize, tries: usize) -> Result<Vec<u8>, String> {
+        let mut last = String::new();
+        for i in 0..tries {
+            match self.read(bank, addr, len) {
+                Ok(v) => return Ok(v),
+                Err(e) => {
+                    last = e;
+                    unsafe { Sleep(40 + i as u32 * 60) };
+                    let _ = self.unlock();
+                }
+            }
+        }
+        Err(last)
+    }
+
     /// 读整份配置快照（顺序与官方写入依赖链一致）
     pub fn snapshot(&self) -> Result<(Snap, DeviceStatus), String> {
+        // 先解锁再读：A HUB 同时在跑时，握手后第一帧经常被设备吞掉
+        self.unlock()?;
         let mut snap = Snap::default();
-        let group_raw = self.read(GROUP_BANK, GROUP_ADDR, 1)?;
+        let group_raw = self.read_retry(GROUP_BANK, GROUP_ADDR, 1, 4)?;
         snap.active_group = if group_raw[0] <= 2 { group_raw[0] as i32 } else { 1 };
         snap.bank = 0x08 + 4 * snap.active_group as u8;
         let bank = snap.bank;

@@ -22,7 +22,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     );
     ui.add_space(14.0);
 
-    let h = 236.0;
+    let h = 300.0;
     cols2(
         ui,
         app,
@@ -110,6 +110,15 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     &mut app.edit.glass_mode,
                     iw,
                 );
+                ui.add_space(4.0);
+                switch_row(
+                    ui,
+                    "msync",
+                    "运动同步",
+                    "Motion Sync：按回报率节拍对齐传感器采样，波形更整齐",
+                    &mut app.edit.motion_sync,
+                    iw,
+                );
             });
         },
     );
@@ -184,7 +193,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         |app, ui, cw| {
             card(ui, Vec2::new(cw, h2), |ui| {
                 let iw = inner(cw);
-                card_head(ui, iw, "轨迹修正", "寄存器 0xC3 / 0xC1");
+                card_head(ui, iw, "轨迹修正", "寄存器 0xC3");
                 ui.add_space(8.0);
                 switch_row(
                     ui,
@@ -202,24 +211,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     &mut app.edit.ripple_correction,
                     iw,
                 );
-                ui.add_space(6.0);
-                let mut lift = app.edit.lift_delay_raw as f32;
-                slider_row(
-                    ui,
-                    "lift",
-                    "抬起延迟",
-                    &mut lift,
-                    0.0,
-                    20.0,
-                    1.0,
-                    iw,
-                    |x| format!("{:.0}", x),
-                );
-                if lift as u8 != app.edit.lift_delay_raw {
-                    app.edit.lift_delay_raw = lift as u8;
-                    app.mark_dirty();
-                }
-                ui.add_space(4.0);
+                ui.add_space(10.0);
                 tinted(
                     ui,
                     &format!(
