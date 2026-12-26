@@ -1,12 +1,95 @@
 use crate::app::App;
-use crate::model::{POLLING_CODES, SCAN_CODES};
+use crate::model::{PerfMode, POLLING_CODES, SCAN_CODES};
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::Ui;
+use eframe::egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 const RATES: [&str; 4] = ["1000 Hz", "2000 Hz", "4000 Hz", "8000 Hz"];
 const HZ: [u16; 4] = [1000, 2000, 4000, 8000];
+fn draw_mode_cards(ui: &mut Ui, app: &mut App, width: f32) {
+    let n = 6usize;
+    let gap = 8.0;
+    let cw = ((width - gap * (n as f32 - 1.0)) / n as f32).floor();
+    let ch = 80.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ch), Sense::hover());
+    let (lo, hi) = PerfMode::allowed_for_polling(app.edit.polling_hz);
+    let active_blob = app.snap.as_ref().map(|s| s.performance_blob);
+    let mut chosen: Option<PerfMode> = None;
+    for (i, mode) in PerfMode::ALL.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            Pos2::new(rect.min.x + i as f32 * (cw + gap), rect.min.y),
+            Vec2::new(cw, ch),
+        );
+        let code = *mode as u8;
+        let allowed = code >= lo && code <= hi;
+        let is_edit = app.edit.performance_blob[0] == code;
+        let is_board = active_blob.map(|b| b[0] == code).unwrap_or(false);
+        let resp = ui.interact(cell, egui::Id::new(("perfmode", code)), Sense::click());
+        if allowed && resp.clicked() {
+            chosen = Some(*mode);
+        }
+        let bg = if let Some(b) = active_blob {
+            if b[0] == code {
+                Color32::from_rgb(0x2f, 0x6b, 0xff)
+            } else if is_edit {
+                Color32::from_rgb(0xe6, 0xee, 0xff)
+            } else {
+                Color32::from_rgb(0xf7, 0xf8, 0xfa)
+            }
+        } else if is_edit {
+            Color32::from_rgb(0xe6, 0xee, 0xff)
+        } else {
+            Color32::from_rgb(0xf7, 0xf8, 0xfa)
+        };
+        let fg = if is_board {
+            Color32::WHITE
+        } else if allowed {
+            TEXT
+        } else {
+            FAINT
+        };
+        let sub_fg = if is_board {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+        } else if allowed {
+            MUTED
+        } else {
+            FAINT
+        };
+        ui.painter()
+            .rect_filled(cell, crate::theme::round(12.0), bg);
+        if is_edit && !is_board {
+            ui.painter().rect_stroke(
+                cell,
+                crate::theme::round(12.0),
+                Stroke::new(1.5_f32, Color32::from_rgb(0x2f, 0x6b, 0xff)),
+            );
+        }
+        let name = mode.name();
+        let en = mode.en();
+        let g1 = ui.painter().layout(name.to_string(), crate::theme::f_tiny(), fg, cw - 14.0);
+        let g2 = ui.painter().layout(en.to_string(), crate::theme::f_tiny(), sub_fg, cw - 14.0);
+        let g3 = ui.painter().layout(
+            mode.detail().to_string(),
+            crate::theme::f_tiny(),
+            sub_fg,
+            cw - 14.0,
+        );
+        ui.painter().galley(Pos2::new(cell.min.x + 7.0, cell.min.y + 7.0), g1, fg);
+        ui.painter().galley(Pos2::new(cell.min.x + 7.0, cell.min.y + 28.0), g2, sub_fg);
+        ui.painter().galley(Pos2::new(cell.min.x + 7.0, cell.min.y + 48.0), g3, sub_fg);
+        if allowed && resp.hovered() {
+            ui.output_mut(|o| o.cursor_icon = eframe::egui::CursorIcon::PointingHand);
+        }
+    }
+    if let Some(mode) = chosen {
+        if let Err(msg) = app.edit.apply_perf_mode(mode) {
+            app.toast(msg, ui.ctx().input(|i| i.time));
+        } else {
+            app.mark_dirty();
+        }
+    }
+}
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let connected = app.snap.is_some();
@@ -23,6 +106,32 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         )),
     );
     ui.add_space(14.0);
+
+    // ---------- 官方性能模式（火力 / 狂暴竞技 / 超核 / 均衡 / 办公）
+    card_auto(ui, w, |ui| {
+        let iw = inner(w);
+        card_head(ui, iw, "性能模式", "0xDC[0] · 官方 6 档");
+        ui.add_space(6.0);
+        para(
+            ui,
+            "与官方 A HUB 一致：火力模式对应「High Performance」，狂暴竞技 / 竞技超核为有线高档；选择模式会同步写入 0xDC[0] 与按键扫描率。灰掉的档位表示当前回报率不支持。",
+            f_tiny(),
+            FAINT,
+            iw,
+        );
+        ui.add_space(10.0);
+        draw_mode_cards(ui, app, iw);
+        ui.add_space(8.0);
+        let (lo, hi) = PerfMode::allowed_for_polling(app.edit.polling_hz);
+        para(
+            ui,
+            &format!("当前回报率 {} Hz，可用性能模式 {}..{}；切换回报率后不合限制的档位会自动收敛。", app.edit.polling_hz, lo, hi),
+            f_tiny(),
+            MUTED,
+            iw,
+        );
+    });
+    ui.add_space(GAP);
 
     // ---------- 回报率
     card_auto(ui, w, |ui| {

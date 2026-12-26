@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.3";
+pub const APP_VERSION: &str = "1.0.4";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -279,7 +279,6 @@ impl eframe::App for App {
                         });
                         if resp.inner.clicked() && connected {
                             self.apply();
-                            self.toast("正在写入板载配置…", now);
                         }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {

@@ -39,6 +39,84 @@ pub fn hz_to_polling(hz: u16) -> u8 {
         .unwrap_or(0)
 }
 
+/// 官方 A HUB 性能模式（0xDC[0] 取值 0..5）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PerfMode {
+    Office = 0,
+    Balanced = 1,
+    Firepower = 2,
+    Supercore = 3,
+    CompeteSupercore = 4,
+    FierceCompete = 5,
+}
+
+impl PerfMode {
+    pub const ALL: [PerfMode; 6] = [
+        PerfMode::Office,
+        PerfMode::Balanced,
+        PerfMode::Firepower,
+        PerfMode::Supercore,
+        PerfMode::CompeteSupercore,
+        PerfMode::FierceCompete,
+    ];
+
+    pub fn from_code(code: u8) -> Option<PerfMode> {
+        match code {
+            0 => Some(PerfMode::Office),
+            1 => Some(PerfMode::Balanced),
+            2 => Some(PerfMode::Firepower),
+            3 => Some(PerfMode::Supercore),
+            4 => Some(PerfMode::CompeteSupercore),
+            5 => Some(PerfMode::FierceCompete),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PerfMode::Office => "办公模式",
+            PerfMode::Balanced => "均衡模式",
+            PerfMode::Firepower => "火力模式",
+            PerfMode::Supercore => "超核模式",
+            PerfMode::CompeteSupercore => "竞技超核模式",
+            PerfMode::FierceCompete => "狂暴竞技模式",
+        }
+    }
+
+    pub fn en(self) -> &'static str {
+        match self {
+            PerfMode::Office => "Office",
+            PerfMode::Balanced => "Low Power",
+            PerfMode::Firepower => "High Performance",
+            PerfMode::Supercore => "Supercore",
+            PerfMode::CompeteSupercore => "Corded Gaming",
+            PerfMode::FierceCompete => "Corded Gaming",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            PerfMode::Office => "轻松办公，长效续航",
+            PerfMode::Balanced => "游戏娱乐，开心无虑",
+            PerfMode::Firepower => "电竞游戏，轻松拿捏",
+            PerfMode::Supercore => "超核电竞，微秒响应",
+            PerfMode::CompeteSupercore => "≥10K EPS 引擎扫描帧速率，全速竞技",
+            PerfMode::FierceCompete => "≥20K EPS 引擎扫描帧速率，疾速扫描",
+        }
+    }
+
+    /// 与官方 A HUB 一致的回报率档位限制：125/250 → 0..1；500 → 0..2；
+    /// 1000/2000 → 0..5；4000/8000 → 3..5
+    pub fn allowed_for_polling(polling_hz: u16) -> (u8, u8) {
+        match polling_hz {
+            125 | 250 => (0, 1),
+            500 => (0, 2),
+            1000 | 2000 => (0, 5),
+            _ => (3, 5),
+        }
+    }
+}
+
 pub fn lod_mm(code: u8) -> f32 {
     (code as f32 + 9.0) / 10.0
 }
@@ -203,6 +281,7 @@ pub struct Settings {
     pub low_battery_warn: bool,
     pub performance_blob: [u8; 7],
     pub active_group: i32,
+    pub perf_mode: Option<PerfMode>,
 }
 
 impl Default for Settings {
@@ -226,6 +305,7 @@ impl Default for Settings {
             low_battery_warn: true,
             performance_blob: [0, 0, 1, 4, 4, 4, 3],
             active_group: 1,
+            perf_mode: None,
         }
     }
 }
@@ -255,6 +335,7 @@ impl Settings {
             low_battery_warn: s.low_battery_warn != 0,
             performance_blob: s.performance_blob,
             active_group: s.active_group,
+            perf_mode: PerfMode::from_code(s.performance_blob[0]),
         }
     }
 
@@ -370,6 +451,45 @@ impl Settings {
         }
         out
     }
+
+    /// 官方规则：选择性能模式时同步调整 0xDC 首字节、0x81 按键扫描率与回报率
+    pub fn apply_perf_mode(&mut self, mode: PerfMode) -> Result<(), String> {
+        let (lo, hi) = PerfMode::allowed_for_polling(self.polling_hz);
+        let code = mode as u8;
+        if code < lo || code > hi {
+            return Err(format!(
+                "{} Hz 下不可选择「{}」（只允许模式 {}..{}），请先调整回报率",
+                self.polling_hz,
+                mode.name(),
+                lo,
+                hi
+            ));
+        }
+        self.perf_mode = Some(mode);
+        self.performance_blob[0] = code;
+        match mode {
+            PerfMode::Office => {
+                self.polling_hz = self.polling_hz.min(1000);
+                self.key_scan_hz = 1000;
+            }
+            PerfMode::Balanced => {
+                self.key_scan_hz = 1000;
+            }
+            PerfMode::Firepower => {
+                self.polling_hz = self.polling_hz.max(500);
+                self.key_scan_hz = 2000;
+            }
+            PerfMode::Supercore => {
+                self.polling_hz = self.polling_hz.max(1000);
+                self.key_scan_hz = 4000;
+            }
+            PerfMode::CompeteSupercore | PerfMode::FierceCompete => {
+                self.polling_hz = self.polling_hz.max(1000);
+                self.key_scan_hz = 8000;
+            }
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------- 预设
@@ -399,6 +519,7 @@ pub fn preset_precision() -> Settings {
         low_battery_warn: true,
         performance_blob: [0, 0, 1, 4, 4, 4, 3],
         active_group: 1,
+        perf_mode: Some(PerfMode::Supercore),
     }
 }
 
