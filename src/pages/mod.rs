@@ -4,7 +4,6 @@ pub mod about;
 pub mod dpi;
 pub mod firmware;
 pub mod mouse;
-pub mod offset_page;
 pub mod overview;
 pub mod params;
 pub mod perf;

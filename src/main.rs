@@ -8,7 +8,6 @@ mod app;
 mod hid;
 mod link;
 mod model;
-mod offset;
 mod pages;
 mod single;
 mod sys;

@@ -1,6 +1,5 @@
 use crate::link::{DevLink, Job};
 use crate::model::{DeviceStatus, Settings, Snap};
-use crate::offset::{Config as OffsetConfig, Filter as OffsetFilter};
 use crate::pages;
 use crate::sys;
 use crate::theme::*;
@@ -9,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.17";
+pub const APP_VERSION: &str = "1.0.18";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -19,20 +18,18 @@ pub enum Page {
     Perf,
     Params,
     Mouse,
-    Offset,
     Firmware,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 8] = [
         Page::Overview,
         Page::Dpi,
         Page::Remap,
         Page::Perf,
         Page::Params,
         Page::Mouse,
-        Page::Offset,
         Page::Firmware,
         Page::About,
     ];
@@ -45,7 +42,6 @@ impl Page {
             Page::Perf => "性能",
             Page::Params => "参数",
             Page::Mouse => "鼠标设置",
-            Page::Offset => "虚拟偏移",
             Page::Firmware => "固件",
             Page::About => "关于",
         }
@@ -59,7 +55,6 @@ impl Page {
             Page::Perf => Icon::Bolt,
             Page::Params => Icon::Sliders,
             Page::Mouse => Icon::Mouse,
-            Page::Offset => Icon::Wave,
             Page::Firmware => Icon::Chip,
             Page::About => Icon::Info,
         }
@@ -78,9 +73,6 @@ pub struct App {
     pub toast: Option<(String, f64)>,
     pub font_path: String,
     pub fps: f32,
-    pub offset_cfg: OffsetConfig,
-    pub offset_filter: OffsetFilter,
-    pub offset_enabled: bool,
     pub dpi_sel: usize,
     pub dpi_independent: bool,
     /// 概览页三张数字卡：正在就地改值的那一张（点击数字进入，点空白/Esc 收起）
@@ -172,9 +164,6 @@ impl App {
             toast: None,
             font_path,
             fps: 0.0,
-            offset_cfg: OffsetConfig::default(),
-            offset_filter: OffsetFilter::new(OffsetConfig::default()),
-            offset_enabled: true,
             dpi_sel: 0,
             dpi_independent: false,
             ov_edit,
@@ -452,7 +441,6 @@ impl eframe::App for App {
                                 Page::Perf => pages::perf::show(self, ui, inner_w),
                                 Page::Params => pages::params::show(self, ui, inner_w),
                                 Page::Mouse => pages::mouse::show(self, ui, inner_w),
-                                Page::Offset => pages::offset_page::show(self, ui, inner_w),
                                 Page::Firmware => pages::firmware::show(self, ui, inner_w),
                                 Page::About => pages::about::show(self, ui, inner_w),
                             },

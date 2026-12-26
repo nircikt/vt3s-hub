@@ -17,7 +17,6 @@ pub enum Icon {
     Mouse,
     Keys,
     Wrench,
-    Wave,
     Info,
     Refresh,
     Download,
@@ -99,9 +98,6 @@ pub fn icon(p: &egui::Painter, rect: Rect, kind: Icon, color: Color32) {
             poly(&[(15.0, 4.0), (18.5, 5.0), (19.5, 8.5), (13.0, 15.0)]);
             poly(&[(6.5, 20.0), (13.0, 15.0)]);
             circle(6.0, 17.5, 3.2);
-        }
-        Icon::Wave => {
-            poly(&[(3.0, 12.0), (6.0, 12.0), (8.0, 6.0), (11.0, 18.0), (14.0, 9.5), (17.0, 14.0), (21.0, 14.0)]);
         }
         Icon::Info => {
             circle(12.0, 12.0, 9.0);
@@ -1092,67 +1088,6 @@ pub fn row(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) -> Rect {
         |ui| add(ui),
     );
     rect
-}
-
-/// 十字准星式的鼠标示意图（虚拟偏移页复用主页鼠标线条）
-pub fn mouse_outline(p: &egui::Painter, rect: Rect, accent: Color32, offset: Vec2) {
-    let w = rect.width() * 0.52;
-    let h = rect.height() * 0.86;
-    let body = Rect::from_center_size(rect.center(), Vec2::new(w, h));
-    p.rect(
-        body,
-        egui::Rounding {
-            nw: w * 0.5,
-            ne: w * 0.5,
-            sw: w * 0.42,
-            se: w * 0.42,
-        },
-        Color32::WHITE,
-        Stroke {
-            width: 1.4,
-            color: BORDER,
-        },
-    );
-    // 左右键分割 + 滚轮
-    let split_y = body.min.y + h * 0.34;
-    p.line_segment(
-        [Pos2::new(body.min.x, split_y), Pos2::new(body.max.x, split_y)],
-        Stroke {
-            width: 1.0,
-            color: BORDER,
-        },
-    );
-    p.line_segment(
-        [
-            Pos2::new(body.center().x, body.min.y),
-            Pos2::new(body.center().x, split_y),
-        ],
-        Stroke {
-            width: 1.0,
-            color: BORDER,
-        },
-    );
-    let wheel = Rect::from_center_size(
-        Pos2::new(body.center().x, body.min.y + h * 0.16),
-        Vec2::new(w * 0.16, h * 0.2),
-    );
-    p.rect_filled(wheel, egui::Rounding::same(w * 0.08), PANEL_RAISED);
-    // 传感器点
-    let sensor = Pos2::new(body.center().x, body.min.y + h * 0.52);
-    p.circle_filled(sensor, 5.0, alpha(accent, 60));
-    p.circle_filled(sensor, 2.4, accent);
-    // 虚拟偏移矢量
-    if offset.length() > 0.5 {
-        let tip = Pos2::new(sensor.x + offset.x, sensor.y + offset.y);
-        p.line_segment(
-            [sensor, tip],
-            Stroke {
-                width: 1.6,
-                color: accent,
-            },
-        );
-        p.circle_filled(tip, 3.2, accent);
-    }
 }
 
 /// AHUB 主页同款实心鼠标（俯视）：白色渐变机身 + 高亮按键 + 滚轮 + 侧键。
