@@ -35,22 +35,21 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 card_head(ui, iw, "Windows 指针速度", "系统设置 · 立即生效");
                 ui.add_space(16.0);
                 let mut v = app.system_speed;
-                // Windows 指针速度用与静默高度完全相同的滑轨交互（滑块 + −/+ + 端点）
-                slider(ui, "sysspeed", &mut v, 1.0, 20.0, 1.0, iw);
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    tinted(ui, "指针速度", MUTED);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        tinted(ui, &format!("{:.0} / 20", v), TEXT);
-                    });
-                });
+                // 与静默高度完全同款的滑轨：标签行带 −/+ 微调，下方是整条滑轨与端点
+                slider_row(
+                    ui,
+                    "sysspeed",
+                    "指针速度",
+                    &mut v,
+                    1.0,
+                    20.0,
+                    1.0,
+                    iw,
+                    |x| format!("{:.0} / 20", x),
+                );
                 if v != app.system_speed {
                     app.system_speed = v;
-                    let ok = sys::set_mouse_speed(v as u32);
-                    let now = ui.input(|i| i.time);
-                    if ok {
-                        app.toast(format!("系统指针速度已设为 {:.0}", v), now);
-                    }
+                    sys::set_mouse_speed(v as u32);
                 }
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
@@ -223,4 +222,5 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         },
     );
 }
+
 

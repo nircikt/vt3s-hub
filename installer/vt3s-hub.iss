@@ -3,7 +3,7 @@
 ; 产物：..\dist\VT3S-HUB-{#MyAppVersion}-Setup.exe
 
 #define MyAppName "VT3S HUB"
-#define MyAppVersion "1.0.10"
+#define MyAppVersion "1.0.11"
 #define MyAppPublisher "nircikt"
 #define MyAppExeName "vt3s-hub.exe"
 
@@ -57,5 +57,6 @@ begin
   else
     Result := ExpandConstant('{localappdata}\Programs\VT3S HUB');
 end;
+
 
 

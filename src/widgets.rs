@@ -825,6 +825,19 @@ pub fn angle_dial(
 
     let outer_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, total_h));
     let (_outer, outer_resp) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::hover());
+    // 底部：左 ◀ / 角度数字 / 右 ▶
+    let ctrl_y = outer_rect.min.y + dial_h + 8.0 * scale;
+    let btn = 48.0 * scale;
+    let btn_left = Rect::from_min_size(
+        Pos2::new(outer_rect.min.x + 56.0 * scale, ctrl_y),
+        Vec2::splat(btn),
+    );
+    let btn_right = Rect::from_min_size(
+        Pos2::new(outer_rect.max.x - btn - 56.0 * scale, ctrl_y),
+        Vec2::splat(btn),
+    );
+    let left_resp = ui.interact(btn_left, id.with("btn_left"), Sense::click());
+    let right_resp = ui.interact(btn_right, id.with("btn_right"), Sense::click());
     // 表盘圆心与半径（不裁切整圆）
     let cx = outer_rect.center().x;
     let cy = outer_rect.min.y + dial_h * 0.5 + 8.0 * scale;
@@ -934,7 +947,18 @@ pub fn angle_dial(
     if dial_resp.drag_stopped() {
         ui.memory_mut(|m| m.data.remove_temp::<Vec2>(dial_id));
     }
-    if dial_resp.hovered() {
+    // ◀ ▶ 逐度微调：一次点击只走 1°，长按也不会因为重复判定跳两格
+    if left_resp.clicked() && *angle > min {
+        *angle -= 1;
+        a = *angle as f32;
+        changed = true;
+    }
+    if right_resp.clicked() && *angle < max {
+        *angle += 1;
+        a = *angle as f32;
+        changed = true;
+    }
+    if dial_resp.hovered() || left_resp.hovered() || right_resp.hovered() {
         ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
     }
 
@@ -961,6 +985,29 @@ pub fn angle_dial(
     p.circle_filled(marker, 11.0 * scale, YELLOW);
     p.circle_stroke(marker, 11.0 * scale, Stroke::new(2.0 * scale, BLUE));
 
+    // 左右圆角方块按钮
+    p.rect_filled(btn_left, round(10.0 * scale), BLUE_SOFT);
+    p.rect_filled(btn_right, round(10.0 * scale), BLUE_SOFT);
+    let tri_s = 11.0 * scale;
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(btn_left.center().x + tri_s * 0.55, btn_left.center().y - tri_s),
+            Pos2::new(btn_left.center().x + tri_s * 0.55, btn_left.center().y + tri_s),
+            Pos2::new(btn_left.center().x - tri_s * 0.7, btn_left.center().y),
+        ],
+        BLUE,
+        Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(btn_right.center().x - tri_s * 0.55, btn_right.center().y - tri_s),
+            Pos2::new(btn_right.center().x - tri_s * 0.55, btn_right.center().y + tri_s),
+            Pos2::new(btn_right.center().x + tri_s * 0.7, btn_right.center().y),
+        ],
+        BLUE,
+        Stroke::NONE,
+    ));
+
     let big = format!("{}°", *angle);
     let bg = p.layout(
         big.clone(),
@@ -969,7 +1016,7 @@ pub fn angle_dial(
         f32::INFINITY,
     );
     p.galley(
-        Pos2::new(cx - bg.size().x * 0.5, outer_rect.min.y + dial_h + 22.0 * scale),
+        Pos2::new(cx - bg.size().x * 0.5, ctrl_y + (btn - bg.size().y) * 0.5),
         bg,
         TEXT,
     );

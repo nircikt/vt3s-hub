@@ -16,7 +16,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $AppName = 'VT3S HUB'
-$AppVersion = '1.0.10'
+$AppVersion = '1.0.11'
 
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("[$AppName] $Message")
@@ -99,4 +99,5 @@ try {
 catch {
     Fail ("安装失败：{0}" -f $_.Exception.Message)
 }
+
 
