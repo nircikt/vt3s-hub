@@ -119,6 +119,8 @@ extern "system" {
     fn GetOverlappedResult(h: Handle, ov: *const Overlapped, transferred: *mut u32, wait: i32) -> i32;
     fn CancelIoEx(h: Handle, ov: *const Overlapped) -> i32;
     fn CreateEventW(sa: *const c_void, manual: i32, initial: i32, name: *const u16) -> Handle;
+    fn SetEvent(h: Handle) -> i32;
+    fn ResetEvent(h: Handle) -> i32;
     fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
     fn Sleep(ms: u32);
 }
@@ -972,6 +974,7 @@ pub fn spawn_status_reader(
                     h_event: event,
                 };
                 let mut read = 0u32;
+            ResetEvent(event);
                 let ok = ReadFile(handle, buf.as_mut_ptr(), 64, &mut read, &mut ov);
                 let mut got = ok != 0;
                 if ok == 0 && GetLastError() == ERROR_IO_PENDING {
@@ -991,6 +994,19 @@ pub fn spawn_status_reader(
                         _ => {}
                     }
                 }
+            if got && read as usize >= 9 {
+                if let Ok(path) = std::env::var("VT3S_STATUS_DUMP") {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                        let hex: String = buf[..read as usize]
+                            .iter()
+                            .map(|b| format!("{:02X}", b))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let _ = writeln!(f, "{}", hex);
+                    }
+                }
+            }
                 if got && read as usize >= 9 && buf[0] == REPORT_ID_STATUS {
                     if let Some(st) = parse_status(&buf[..read as usize]) {
                         if let Ok(mut guard) = out.lock() {
@@ -1012,7 +1028,9 @@ pub fn spawn_status_reader(
                         repaint();
                     }
                 } else {
-                    Sleep(120);
+                // 超时后主动 SetEvent，保证下一轮 overlapped 读取能重新挂上；
+                // 不再 Sleep(120)，避免错过约 3 秒一帧的状态广播。
+                SetEvent(event);
                 }
             }
             CancelIoEx(handle, std::ptr::null());
