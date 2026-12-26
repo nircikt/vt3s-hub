@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     VT3S HUB 本地安装脚本（便携 exe -> 目标目录 + 桌面/开始菜单快捷方式 + install.json）
