@@ -31,7 +31,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         |app, ui, cw| {
             card_auto(ui, cw, |ui| {
                 let iw = inner(cw);
-                card_head(ui, iw, "无线休眠", "寄存器 0xC2");
+                card_head(ui, iw, "无线休眠", "2 分钟 ~ 永不");
                 ui.add_space(4.0);
                 let options: [(&str, u8); 6] = [
                     ("2 分钟", 2),
@@ -71,7 +71,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         |app, ui, cw| {
             card_auto(ui, cw, |ui| {
                 let iw = inner(cw);
-                card_head(ui, iw, "无线与提示", "寄存器 0xD8 / 0xD9");
+                card_head(ui, iw, "无线与提示", "低电量提示 · 射频策略");
                 ui.add_space(6.0);
                 switch_row(
                     ui,
@@ -117,37 +117,11 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         |app, ui, cw| {
             card_auto(ui, cw, |ui| {
                 let iw = inner(cw);
-                card_head(ui, iw, "通讯协议", "全局寄存器 0x00:0x60");
-                ui.add_space(6.0);
-                let mut sel = if app.edit.rf_protocol == 2 { 1 } else { 0 };
-                if segmented(
-                    ui,
-                    "proto",
-                    &["高效 turbo", "初始协议"],
-                    &mut sel,
-                    (iw * 0.9).min(360.0),
-                ) {
-                    app.edit.rf_protocol = if sel == 1 { 2 } else { 0 };
-                    app.mark_dirty();
-                }
-                ui.add_space(10.0);
-                para(
-                    ui,
-                    "高效 turbo 是出厂默认的高回报率链路；切到初始协议相当于兼容模式，回报率上限会掉到 1000Hz。这个寄存器不属于配置组，三组共用同一个值。",
-                    f_tiny(),
-                    FAINT,
-                    iw,
-                );
-            });
-        },
-        |app, ui, cw| {
-            card_auto(ui, cw, |ui| {
-                let iw = inner(cw);
-                card_head(ui, iw, "配置组", "0x01:0x0C");
+                card_head(ui, iw, "配置组", "板载 3 组");
                 ui.add_space(6.0);
                 para(
                     ui,
-                    "鼠标板载可以存 3 组完整配置，切换是写组指针寄存器（立即生效，不需要重启）。",
+                    "鼠标板载可以存 3 组完整配置，切换组指针立即生效，不需要重启。",
                     f_tiny(),
                     FAINT,
                     iw,
@@ -174,14 +148,29 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     app.edit.active_group = g;
                     app.mark_dirty();
                 }
+            });
+        },
+        |app, ui, cw| {
+            card_auto(ui, cw, |ui| {
+                let iw = inner(cw);
+                card_head(ui, iw, "官方默认参数", "一键回到出厂");
+                ui.add_space(6.0);
+                para(
+                    ui,
+                    "把回报率、DPI、防抖、LOD、角度等全部恢复成官方出厂值（当前组），改完直接写进鼠标。",
+                    f_tiny(),
+                    FAINT,
+                    iw,
+                );
                 ui.add_space(12.0);
                 rule(ui, iw);
+                ui.add_space(12.0);
                 if button(ui, "factory", "恢复官方默认参数", Btn::Ghost, 176.0).clicked() {
                     app.edit = preset_official();
                     app.dpi_sel = app.edit.active_index;
                     app.mark_dirty();
                     let now = ui.input(|i| i.time);
-                    app.toast("已载入官方默认参数，确认后点顶栏应用到鼠标", now);
+                    app.toast("已恢复官方默认参数，正在写入鼠标", now);
                 }
             });
         },

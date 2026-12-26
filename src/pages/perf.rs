@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::model::{PerfMode, POLLING_CODES, SCAN_CODES};
+use crate::model::PerfMode;
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
@@ -110,11 +110,11 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     // ---------- 官方性能模式（火力 / 狂暴竞技 / 超核 / 均衡 / 办公）
     card_auto(ui, w, |ui| {
         let iw = inner(w);
-        card_head(ui, iw, "性能模式", "0xDC[0] · 官方 6 档");
+        card_head(ui, iw, "性能模式", "官方 6 档 · 板载生效");
         ui.add_space(6.0);
         para(
             ui,
-            "与官方 A HUB 一致：火力模式对应「High Performance」，狂暴竞技 / 竞技超核为有线高档；选择模式会同步写入 0xDC[0] 与按键扫描率。灰掉的档位表示当前回报率不支持。",
+            "与官方 A HUB 一致：火力模式对应「High Performance」，狂暴竞技 / 竞技超核为有线高档；选择模式会同步写入性能参数与按键扫描率。灰掉的档位表示当前回报率不支持。",
             f_tiny(),
             FAINT,
             iw,
@@ -136,7 +136,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     // ---------- 回报率
     card_auto(ui, w, |ui| {
         let iw = inner(w);
-        card_head(ui, iw, "回报率 · 轮询率", "寄存器 0x80");
+        card_head(ui, iw, "回报率 · 轮询率", "1000 / 2000 / 4000 / 8000 Hz");
         ui.add_space(2.0);
         para(
             ui,
@@ -154,13 +154,6 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             app.edit.polling_hz = HZ[sel];
             app.mark_dirty();
         }
-        ui.add_space(8.0);
-        let code = POLLING_CODES
-            .iter()
-            .find(|(_, hz)| *hz == app.edit.polling_hz)
-            .map(|(c, _)| *c)
-            .unwrap_or(0);
-        tinted(ui, &format!("写入值 0x{:02X}", code), FAINT);
     });
     ui.add_space(GAP);
 
@@ -168,14 +161,14 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     card_auto(ui, w, |ui| {
         let iw = inner(w);
         ui.horizontal(|ui| {
-            card_head(ui, iw - 90.0, "按键扫描率", "寄存器 0x81");
+            card_head(ui, iw - 90.0, "按键扫描率", "官方界面未暴露 · 真机可写");
             ui.add_space(6.0);
             badge(ui, "本次新增", Tone::Accent);
         });
         ui.add_space(2.0);
         para(
             ui,
-            "官方 A HUB 的界面里没有这一项，但固件已经消费 0x81 这个字节（真机可读可写、回读一致）。按键扫描率决定机械触点的采样频率：调高更跟手，也更费电。",
+            "官方 A HUB 的界面里没有这一项，但固件已经在消费这个字节（真机可读可写、回读一致）。按键扫描率决定机械触点的采样频率：调高更跟手，也更费电。",
             f_tiny(),
             FAINT,
             iw,
@@ -189,28 +182,13 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             app.edit.key_scan_hz = HZ[sel];
             app.mark_dirty();
         }
-        ui.add_space(8.0);
-        let code = SCAN_CODES
-            .iter()
-            .find(|(_, hz)| *hz == app.edit.key_scan_hz)
-            .map(|(c, _)| *c)
-            .unwrap_or(3);
-        tinted(
-            ui,
-            &format!(
-                "写入值 0x{:02X} · 当前板载 0x{:02X}",
-                code,
-                app.snap.as_ref().map(|s| s.key_scan_rate).unwrap_or(0)
-            ),
-            FAINT,
-        );
     });
     ui.add_space(GAP);
 
     // ---------- 按键防抖延迟（按下去抖 + 抬起去抖，同一张卡两个页签）
     card_auto(ui, w, |ui| {
         let iw = inner(w);
-        card_head(ui, iw, "按键防抖延迟(ms)", "寄存器 0xC0 / 0xC1");
+        card_head(ui, iw, "按键防抖延迟(ms)", "按下去抖 / 抬起去抖");
         ui.add_space(2.0);
         para(
             ui,
@@ -261,63 +239,34 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         note(
             ui,
             iw,
-            "按键防抖与抬起延迟都写在板载 0xC0 / 0xC1 两个字节里，和回报率、扫描率一起由「应用到鼠标」一次写入。",
+            "按键防抖与抬起延迟都存在板载配置里，和回报率、扫描率一起写入，改动即时生效。",
         );
     });
     ui.add_space(GAP);
 
-    // ---------- 性能块（只读）
+    // ---------- 通讯协议（从「鼠标设置」搬过来）
     card_auto(ui, w, |ui| {
         let iw = inner(w);
-        card_head(ui, iw, "性能块", "0xDC · 7 字节");
-        ui.add_space(8.0);
-        let blob = app
-            .snap
-            .as_ref()
-            .map(|s| s.performance_blob)
-            .unwrap_or(app.edit.performance_blob);
-        let text = blob
-            .iter()
-            .map(|b| format!("{:02X}", b))
-            .collect::<Vec<_>>()
-            .join(" ");
-        tinted(ui, &text, TEXT);
-        ui.add_space(8.0);
+        card_head(ui, iw, "通讯协议", "链路模式 · 三组共用");
+        ui.add_space(6.0);
+        let mut sel = if app.edit.rf_protocol == 2 { 1 } else { 0 };
+        if segmented(
+            ui,
+            "proto",
+            &["高效 turbo", "初始协议"],
+            &mut sel,
+            (iw * 0.9).min(360.0),
+        ) {
+            app.edit.rf_protocol = if sel == 1 { 2 } else { 0 };
+            app.mark_dirty();
+        }
+        ui.add_space(10.0);
         para(
             ui,
-            "这块是固件内部的引擎调参快照，官方 UI 不暴露语义。这里只显示、不编辑：没有可靠语义的字节不硬塞给用户。",
+            "高效 turbo 是出厂默认的高回报率链路；切到初始协议相当于兼容模式，回报率上限会掉到 1000Hz。这一项三组共用同一个值，切换后立即生效。",
             f_tiny(),
             FAINT,
             iw,
-        );
-        ui.add_space(8.0);
-        rule(ui, iw);
-        kv(
-            ui,
-            iw,
-            "板载回报率",
-            &format!(
-                "{} Hz",
-                app.snap
-                    .as_ref()
-                    .map(|s| crate::model::polling_to_hz(s.polling_code))
-                    .unwrap_or(0)
-            ),
-        );
-        kv(
-            ui,
-            iw,
-            "板载扫描率",
-            &format!(
-                "{} Hz",
-                app.snap
-                    .as_ref()
-                    .and_then(|s| SCAN_CODES
-                        .iter()
-                        .find(|(c, _)| *c == s.key_scan_rate)
-                        .map(|(_, hz)| *hz))
-                    .unwrap_or(0)
-            ),
         );
     });
 }

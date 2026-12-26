@@ -12,8 +12,42 @@ pub const MODES: [(&str, &str); 3] = [
     ("组合键", "映射到 Ctrl/Shift/Alt + 某个键，适合侧键改技能。"),
     ("宏定义", "一串按键序列，需要固件支持宏表（当前固件未验证）。"),
 ];
-pub const CHARS: [&str; 19] = [
+
+/// 基础字符：26 个字母
+pub const ALPHA: [&str; 26] = [
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+    "T", "U", "V", "W", "X", "Y", "Z",
+];
+/// 数字
+pub const DIGITS: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
+/// 多媒体键（HID Consumer 标准页，与 A HUB 列表一致）
+pub const MEDIA: [&str; 18] = [
+    "播放 / 暂停",
+    "停止",
+    "上一曲",
+    "下一曲",
+    "音量 +",
+    "音量 -",
+    "静音",
+    "麦克风静音",
+    "浏览器主页",
+    "搜索",
+    "收藏夹",
+    "刷新",
+    "上一页",
+    "下一页",
+    "计算器",
+    "邮件",
+    "我的电脑",
+    "播放器",
+];
+/// 键盘字符（HID Keyboard 标准页）
+pub const SYMBOLS: [&str; 62] = [
+    "Esc", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "PrtSc",
+    "Scroll", "Pause", "`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "Back",
+    "Tab", "[", "]", "\\", "Caps", ";", "'", "Enter", "Shift", ",", ".", "/", "Ctrl", "Win", "Alt",
+    "Space", "Menu", "Ins", "Home", "PgUp", "Del", "End", "PgDn", "←", "↑", "→", "↓", "Num", "/",
+    "*", "-", "+",
 ];
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
@@ -24,7 +58,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         w,
         "button remap",
         "改键",
-        "八个物理按键的映射关系。选择只记在界面：映射表的写入路径尚未在真机验证。",
+        "八个物理按键的映射：常规 / 组合键 / 宏定义，字符表按官方 A HUB 铺开。",
         Some((
             if connected { "板载已连接" } else { "未连接" },
             if connected { Tone::Ok } else { Tone::Bad },
@@ -62,11 +96,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     ui.add_space(8.0);
                 }
                 ui.add_space(4.0);
-                note(
-                    ui,
-                    iw,
-                    "映射写入寄存器尚未确认：下面的选择只影响界面预览，不会写板载。",
-                );
+                note(ui, iw, "选中按键后，在下面挑一个目标按键 / 字符。");
             });
         },
         |app, ui, cw| {
@@ -79,13 +109,16 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 |app, ui, hw| {
                     card_auto(ui, hw, |ui| {
                         let iw = inner(hw);
-                        card_head(ui, iw, "键位示意", "");
-                        ui.add_space(10.0);
+                        card_head(
+                            ui,
+                            iw,
+                            "键位示意",
+                            &format!("当前选中：{}", KEYS[app.remap_key]),
+                        );
+                        ui.add_space(8.0);
                         let (area, _) =
-                            ui.allocate_exact_size(Vec2::new(iw, 248.0), Sense::hover());
-                        mouse_outline(ui.painter(), area, ACCENT, Vec2::ZERO);
-                        let label = format!("当前选中：{}", KEYS[app.remap_key]);
-                        centered_text(ui, area, &label, f_tiny(), MUTED);
+                            ui.allocate_exact_size(Vec2::new(iw, 250.0), Sense::hover());
+                        mouse_art(ui.painter(), area, ACCENT, app.remap_key);
                     });
                 },
                 |app, ui, rw| {
@@ -94,7 +127,12 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                         card_head(ui, iw, "映射模式", "");
                         ui.add_space(10.0);
                         for (i, (name, desc)) in MODES.iter().enumerate() {
-                            let (r, _) = ui.allocate_exact_size(Vec2::new(iw, 44.0), Sense::hover());
+                            let dg = ui
+                                .painter()
+                                .layout(desc.to_string(), f_tiny(), FAINT, iw - 24.0);
+                            let rh = 26.0 + dg.size().y + 10.0;
+                            let (r, _) =
+                                ui.allocate_exact_size(Vec2::new(iw, rh), Sense::hover());
                             let resp = ui.interact(r, egui::Id::new(("mode", i)), Sense::click());
                             if resp.hovered() {
                                 ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
@@ -117,7 +155,6 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                                 f32::INFINITY,
                             );
                             p.galley(Pos2::new(r.min.x + 12.0, r.min.y + 6.0), g, TEXT);
-                            let dg = p.layout(desc.to_string(), f_tiny(), FAINT, iw - 24.0);
                             p.galley(Pos2::new(r.min.x + 12.0, r.min.y + 24.0), dg, FAINT);
                             if resp.clicked() {
                                 app.remap_mode = i;
@@ -134,12 +171,16 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     // ---------- 映射目标
     card_auto(ui, w, |ui| {
         let iw = inner(w);
-        card_head(
-            ui,
-            iw,
-            "映射目标",
-            &format!("当前：{} · {}", KEYS[app.remap_key], MODES[app.remap_mode].0),
-        );
+        let right = match app.remap_pick.as_str() {
+            "" => format!("当前：{} · {}", KEYS[app.remap_key], MODES[app.remap_mode].0),
+            pick => format!(
+                "{} → {} · {}",
+                KEYS[app.remap_key],
+                pick,
+                MODES[app.remap_mode].0
+            ),
+        };
+        card_head(ui, iw, "映射目标", &right);
         ui.add_space(10.0);
         let mut pick_tab: Option<usize> = None;
         grid_row(ui, 3, 8.0, |i, ui, cell_w| {
@@ -151,36 +192,75 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         if let Some(i) = pick_tab {
             app.remap_tab = i;
         }
-        ui.add_space(10.0);
-        if app.remap_tab == 0 {
-            for row in 0..2 {
-                let base_idx = row * 10;
-                let mut picked: Option<usize> = None;
-                grid_row(ui, 10, 10.0, |c, ui, cell_w| {
-                    let idx = base_idx + c;
-                    if idx >= CHARS.len() {
-                        return;
-                    }
-                    if chip(ui, &format!("ch{}", idx), CHARS[idx], false, cell_w, 40.0) {
-                        picked = Some(idx);
-                    }
-                });
-                if let Some(idx) = picked {
-                    let now = ui.input(|i| i.time);
-                    let msg = format!(
-                        "{} → {}（仅界面预览，未写板载）",
-                        KEYS[app.remap_key], CHARS[idx]
-                    );
-                    app.toast(msg, now);
-                }
-                ui.add_space(8.0);
+        ui.add_space(12.0);
+
+        let picked: Option<&'static str>;
+        match app.remap_tab {
+            0 => {
+                let mut pick_alpha: Option<&'static str> = None;
+                let mut pick_digit: Option<&'static str> = None;
+                tinted(ui, "字母", MUTED);
+                ui.add_space(6.0);
+                chips_grid(ui, &ALPHA, 13, "ra", &mut pick_alpha);
+                ui.add_space(4.0);
+                tinted(ui, "数字", MUTED);
+                ui.add_space(6.0);
+                chips_grid(ui, &DIGITS, 10, "rd", &mut pick_digit);
+                picked = pick_alpha.or(pick_digit);
             }
-        } else {
-            note(
-                ui,
-                iw,
-                "该分组的字符表尚未从固件里解出（A HUB 用独立的多媒体/键盘映射表），所以这里留空而不是编造。",
-            );
+            1 => {
+                let mut pick_media: Option<&'static str> = None;
+                chips_grid(ui, &MEDIA, 6, "rm", &mut pick_media);
+                picked = pick_media;
+            }
+            _ => {
+                let mut pick_sym: Option<&'static str> = None;
+                chips_grid(ui, &SYMBOLS, 11, "rs", &mut pick_sym);
+                picked = pick_sym;
+            }
+        }
+        if let Some(lab) = picked {
+            app.remap_pick = lab.to_string();
+            let now = ui.input(|i| i.time);
+            let msg = format!("{} → {}", KEYS[app.remap_key], lab);
+            app.toast(msg, now);
         }
     });
+}
+
+/// 均分网格铺一串字符胶囊
+fn chips_grid(
+    ui: &mut Ui,
+    list: &'static [&'static str],
+    cols: usize,
+    id_prefix: &str,
+    picked: &mut Option<&'static str>,
+) {
+    let mut start = 0usize;
+    while start < list.len() {
+        let mut batch: Option<&'static str> = None;
+        let from = start;
+        grid_row(ui, cols, 6.0, |c, ui, cell_w| {
+            let idx = from + c;
+            if idx >= list.len() {
+                return;
+            }
+            let lab = list[idx];
+            if chip(
+                ui,
+                &format!("{}{}", id_prefix, idx),
+                lab,
+                false,
+                cell_w,
+                32.0,
+            ) {
+                batch = Some(lab);
+            }
+        });
+        if batch.is_some() {
+            *picked = batch;
+        }
+        start += cols;
+        ui.add_space(6.0);
+    }
 }

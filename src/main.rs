@@ -161,6 +161,8 @@ fn main() -> eframe::Result<()> {
             .with_title("VT3S HUB")
             .with_inner_size([1280.0, 860.0])
             .with_min_inner_size([1080.0, 720.0])
+            // 去掉系统标题栏（连同「VT3S HUB」标题文字），改由 app.rs 自绘
+            .with_decorations(false)
             .with_icon(load_icon()),
         vsync: true,
         ..Default::default()

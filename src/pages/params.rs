@@ -95,7 +95,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
 
             // ---------- 传感器角度
             card_auto(ui, cw, |ui| {
-                card_head(ui, iw, "传感器角度", "寄存器 0xC4");
+                card_head(ui, iw, "传感器角度", "±30° · 板载生效");
                 ui.add_space(10.0);
                 let mut ang = app.edit.sensor_angle;
                 angle_dial(
@@ -123,7 +123,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 ui.add_space(18.0);
                 para(
                     ui,
-                    "不是 UI 装饰：0xC4 是协议里真实存在的角度参数，写入后鼠标的光学坐标系整体旋转，用来补偿握持偏斜。",
+                    "不是 UI 装饰：角度是协议里真实存在的参数，写入后鼠标的光学坐标系整体旋转，用来补偿握持偏斜。",
                     f_tiny(),
                     FAINT,
                     iw,
@@ -134,7 +134,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             let iw = inner(cw);
             // ---------- 静默高度 + 玻璃 + 运动同步
             card_auto(ui, cw, |ui| {
-                card_head(ui, iw, "静默高度 LOD", "寄存器 0x84");
+                card_head(ui, iw, "静默高度 LOD", "0.1 ~ 2 mm 档位");
                 ui.add_space(16.0);
                 let mut mm = lod_mm(app.edit.lod_code);
                 slider_row(
@@ -161,11 +161,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     });
                 });
                 ui.add_space(10.0);
-                tinted(
-                    ui,
-                    &format!("写入值 0x{:02X}（1.0~2.0 mm，步进 0.1）", app.edit.lod_code),
-                    FAINT,
-                );
+                tinted(ui, "按 0.1 mm 步进，越高越早停止追踪", FAINT);
                 ui.add_space(18.0);
                 switch_row(
                     ui,
@@ -189,7 +185,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
 
             // ---------- 轨迹修正
             card_auto(ui, cw, |ui| {
-                card_head(ui, iw, "轨迹修正", "寄存器 0xC3");
+                card_head(ui, iw, "轨迹修正", "直线 / 波纹 修正");
                 ui.add_space(16.0);
                 switch_row(
                     ui,
@@ -209,15 +205,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     iw,
                 );
                 ui.add_space(16.0);
-                tinted(
-                    ui,
-                    &format!(
-                        "修正位组合写入值 0x{:02X}（bit=1 表示关闭）",
-                        (if app.edit.linear_correction { 0 } else { 1 })
-                            | (if app.edit.ripple_correction { 0 } else { 2 })
-                    ),
-                    FAINT,
-                );
+                tinted(ui, "两项全开最平滑，全关最原始", FAINT);
             });
         },
     );

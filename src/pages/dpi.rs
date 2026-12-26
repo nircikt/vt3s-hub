@@ -16,7 +16,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         w,
         "sensitivity",
         "DPI 设置",
-        "档位数量、单档双轴数值与当前生效档位，全部写入板载寄存器。",
+        "档位数量、单档双轴数值与当前生效档位，全部写入板载配置。",
         Some((
             if connected { "板载已连接" } else { "未连接" },
             if connected { Tone::Ok } else { Tone::Bad },
@@ -47,7 +47,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     // ---------- 档位总表
     card_auto(ui, w, |ui| {
         let iw = inner(w);
-        card_head(ui, iw, "档位表", "寄存器 0x96 / 0x88 / 0xC8");
+        card_head(ui, iw, "档位表", "官方 6 档 · 双轴独立");
         ui.add_space(8.0);
         let mut text = String::new();
         for (i, slot) in app.edit.slots.iter().enumerate() {
@@ -263,7 +263,7 @@ fn edit_card(app: &mut App, ui: &mut Ui, cw: f32, sel: usize, indep: bool) {
         tinted(
             ui,
             &format!(
-                "写入 0x88 / 0xC8：{} × {}",
+                "双轴写入值：{} × {}",
                 app.edit.slots[sel].x, app.edit.slots[sel].y
             ),
             FAINT,

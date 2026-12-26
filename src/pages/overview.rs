@@ -67,7 +67,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 ui.add_space(2.0);
                 para(
                     ui,
-                    "数据来自鼠标状态广播（输入报告 0x07，约 3 秒一帧）；插线时同步显示充电状态。",
+                    "数据来自鼠标状态广播（约 3 秒一帧）；插线时同步显示充电状态。",
                     f_tiny(),
                     FAINT,
                     iw,

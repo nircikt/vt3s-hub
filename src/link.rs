@@ -374,7 +374,7 @@ fn apply(
     let total = updates.len();
     for (addr, data) in &updates {
         dev.write(bank, *addr, data)
-            .map_err(|e| format!("寄存器 {:02X}:{:02X} → {}", bank, addr, e))?;
+            .map_err(|e| format!("配置项 {:02X}:{:02X} → {}", bank, addr, e))?;
     }
     if settings.rf_protocol != snap.rf_protocol {
         dev.write(0x00, 0x60, &[settings.rf_protocol])

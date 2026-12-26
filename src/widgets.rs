@@ -411,6 +411,15 @@ pub struct SliderOut {
     pub changed: bool,
 }
 
+/// 拖动起点：按下时的指针位置 + 按下时的值。
+/// 每帧都用「起点值 + 总位移」重算，绝不能拿「当前值」再叠加位移——那会一帧一帧累加，
+/// 把手跑得比鼠标快，看起来就是一跳一跳、拖不住。
+#[derive(Clone, Copy, Default)]
+struct SliderDrag {
+    pos: Vec2,
+    value: f32,
+}
+
 /// 站点风格滑杆：4px 轨道 + 橙色已选段 + 18px 白色圆把手（带描边 + 阴影）。
 pub fn slider(
     ui: &mut Ui,
@@ -447,40 +456,48 @@ pub fn slider(
             raw.clamp(min, max)
         }
     };
-    // 用上一帧的把手位置作为相对拖拽起点：指针在把手上按下去不会瞬移，
-    // 每次移动按像素换算成格数，再离散吸附，滑动速度和系统滑轨一致且不会抖。
-    let drag_origin = ui
-        .memory_mut(|m| m.data.get_temp::<Vec2>(rid))
-        .unwrap_or_else(|| {
-            Pos2::new(
-                rect.min.x + ((*value - min) / (max - min)).clamp(0.0, 1.0) * width,
-                rect.center().y,
-            )
-            .to_vec2()
-        });
-    if resp.dragged() || resp.clicked() {
-        // 第一帧拖动记下按下位置，整段拖动都按相对位移走，不让把手跳到指针下
-        if ui.memory_mut(|m| m.data.get_temp::<Vec2>(rid)).is_none() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                ui.memory_mut(|m| m.data.insert_temp(rid, pos.to_vec2()));
+    // 按下第一帧记下起点（位置 + 值），整段拖动都从起点算总位移，
+    // 指针在把手上按下不会瞬移，也不会因为逐帧累加而越拖越快。
+    if (resp.drag_started() || resp.dragged())
+        && ui.memory(|m| m.data.get_temp::<SliderDrag>(rid)).is_none()
+    {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            ui.memory_mut(|m| {
+                m.data.insert_temp(
+                    rid,
+                    SliderDrag {
+                        pos: pos.to_vec2(),
+                        value: *value,
+                    },
+                )
+            });
+        }
+    }
+    if resp.dragged() {
+        if let (Some(st), Some(pos)) = (
+            ui.memory(|m| m.data.get_temp::<SliderDrag>(rid)),
+            resp.interact_pointer_pos(),
+        ) {
+            let clamped = if steps > 0.0 {
+                let px_per_step = (width / steps).max(1.0);
+                let idx = ((st.value - min) / step + (pos.x - st.pos.x) / px_per_step)
+                    .round()
+                    .clamp(0.0, steps);
+                snap(min + idx * step)
+            } else {
+                let px_per_unit = width / (max - min).max(f32::EPSILON);
+                snap(st.value + (pos.x - st.pos.x) / px_per_unit)
+            };
+            if (clamped - *value).abs() > f32::EPSILON {
+                *value = clamped;
+                changed = true;
             }
         }
+    } else if resp.clicked() {
+        // 单击轨道 = 跳到该位置（不是拖动，不参与相对位移）
         if let Some(pos) = resp.interact_pointer_pos() {
-            let clamped = if resp.dragged() {
-                // 拖动期间基于按下时的值 + 水平位移，避免把手跳到指针正中造成卡顿/来回弹
-                let px_per_step = if steps > 0.0 {
-                    (width / steps).max(1.0)
-                } else {
-                    width / (max - min).max(f32::EPSILON)
-                };
-                let delta = (pos.x - drag_origin.x) / px_per_step;
-                let idx = ((*value - min) / step.max(f32::EPSILON) + delta).round().max(0.0);
-                snap(min + idx * step.max(f32::EPSILON))
-            } else {
-                ui.memory_mut(|m| m.data.remove_temp::<Vec2>(rid));
-                let t = ((pos.x - rect.min.x) / width).clamp(0.0, 1.0);
-                snap(min + t * (max - min))
-            };
+            let t = ((pos.x - rect.min.x) / width).clamp(0.0, 1.0);
+            let clamped = snap(min + t * (max - min));
             if (clamped - *value).abs() > f32::EPSILON {
                 *value = clamped;
                 changed = true;
@@ -488,7 +505,7 @@ pub fn slider(
         }
     }
     if resp.drag_stopped() {
-        ui.memory_mut(|m| m.data.remove_temp::<Vec2>(rid));
+        ui.memory_mut(|m| m.data.remove_temp::<SliderDrag>(rid));
     }
     // 悬停时键盘 ← → 逐格微调，Shift+←/→ 一次跳 5 格
     if resp.hovered() {
@@ -809,6 +826,12 @@ pub fn angle_dial(
     max: i32,
     width: f32,
 ) -> Response {
+    #[derive(Clone, Copy, Default)]
+    struct DialDrag {
+        pos: Vec2,
+        angle: i32,
+    }
+
     const BLUE_ARC: Color32 = Color32::from_rgb(0xd5, 0xe2, 0xfa);
     const BLUE: Color32 = Color32::from_rgb(0x2f, 0x6b, 0xff);
     const BLUE_SOFT: Color32 = Color32::from_rgb(0xe6, 0xee, 0xff);
@@ -911,41 +934,53 @@ pub fn angle_dial(
     let dial_id = id.with("dial");
     let dial_resp = ui.interact(dial_rect, dial_id, Sense::click_and_drag());
     let mut changed = false;
-    if dial_resp.dragged() || dial_resp.clicked() {
-        let start = ui.memory_mut(|m| m.data.get_temp::<Vec2>(dial_id));
+    // 起点记「按下时的指针位置 + 角度」，每帧从起点重算，避免逐帧累加导致越拖越偏
+    if (dial_resp.drag_started() || dial_resp.dragged())
+        && ui.memory(|m| m.data.get_temp::<DialDrag>(dial_id)).is_none()
+    {
         if let Some(pos) = dial_resp.interact_pointer_pos() {
-            let start = start.unwrap_or_else(|| pos.to_vec2());
-            if dial_resp.dragged() {
-                ui.memory_mut(|m| m.data.insert_temp(dial_id, start));
-                let px_per_deg = (r_arc * std::f32::consts::FRAC_PI_6 / 60.0).max(1.0);
-                let delta = (pos.x - start.x) / px_per_deg;
-                let base = if dial_resp.drag_started() {
-                    *angle as f32
-                } else {
-                    a
-                };
-                let next = (base + delta).round().clamp(min as f32, max as f32) as i32;
-                if next != *angle {
-                    *angle = next;
-                    a = next as f32;
-                    changed = true;
-                }
-            } else {
-                ui.memory_mut(|m| m.data.remove_temp::<Vec2>(dial_id));
-                let dx = pos.x - cx;
-                let dy = -(pos.y - cy);
-                let deg = dy.atan2(dx).to_degrees();
-                let clamped = deg.round().clamp(min as f32, max as f32) as i32;
-                if clamped != *angle {
-                    *angle = clamped;
-                    a = clamped as f32;
-                    changed = true;
-                }
+            ui.memory_mut(|m| {
+                m.data.insert_temp(
+                    dial_id,
+                    DialDrag {
+                        pos: pos.to_vec2(),
+                        angle: *angle,
+                    },
+                )
+            });
+        }
+    }
+    if dial_resp.dragged() {
+        if let (Some(st), Some(pos)) = (
+            ui.memory(|m| m.data.get_temp::<DialDrag>(dial_id)),
+            dial_resp.interact_pointer_pos(),
+        ) {
+            let px_per_deg = (r_arc * std::f32::consts::FRAC_PI_6 / 60.0).max(1.0);
+            let delta = (pos.x - st.pos.x) / px_per_deg;
+            let next = (st.angle as f32 + delta)
+                .round()
+                .clamp(min as f32, max as f32) as i32;
+            if next != *angle {
+                *angle = next;
+                a = next as f32;
+                changed = true;
+            }
+        }
+    } else if dial_resp.clicked() {
+        if let Some(pos) = dial_resp.interact_pointer_pos() {
+            let dx = pos.x - cx;
+            let dy = -(pos.y - cy);
+            let deg = dy.atan2(dx).to_degrees();
+            let clamped = deg.round().clamp(min as f32, max as f32) as i32;
+            if clamped != *angle {
+                *angle = clamped;
+                a = clamped as f32;
+                changed = true;
             }
         }
     }
     if dial_resp.drag_stopped() {
-        ui.memory_mut(|m| m.data.remove_temp::<Vec2>(dial_id));
+        ui.memory_mut(|m| m.data.remove_temp::<DialDrag>(dial_id));
     }
     // ◀ ▶ 逐度微调：一次点击只走 1°，长按也不会因为重复判定跳两格
     if left_resp.clicked() && *angle > min {
@@ -1118,6 +1153,265 @@ pub fn mouse_outline(p: &egui::Painter, rect: Rect, accent: Color32, offset: Vec
         );
         p.circle_filled(tip, 3.2, accent);
     }
+}
+
+/// AHUB 主页同款实心鼠标（俯视）：白色渐变机身 + 高亮按键 + 滚轮 + 侧键。
+/// `selected` 对应改键页 8 个物理键：0 左键 / 1 右键 / 2 中键 / 3 滚轮上 /
+/// 4 滚轮下 / 5 前进 / 6 后退 / 7 DPI 键。
+pub fn mouse_art(p: &egui::Painter, rect: Rect, accent: Color32, selected: usize) {
+    fn strip(p: &egui::Painter, rows: &[(Pos2, Pos2, Color32)]) {
+        if rows.len() < 2 {
+            return;
+        }
+        let mut mesh = egui::Mesh::default();
+        for (l, r, c) in rows {
+            mesh.colored_vertex(*l, *c);
+            mesh.colored_vertex(*r, *c);
+        }
+        for i in 0..rows.len() - 1 {
+            let a = (i * 2) as u32;
+            mesh.add_triangle(a, a + 1, a + 3);
+            mesh.add_triangle(a, a + 3, a + 2);
+        }
+        p.add(egui::Shape::mesh(mesh));
+    }
+    fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+        let t = t.clamp(0.0, 1.0);
+        let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        Color32::from_rgb(
+            f(a.r(), b.r()),
+            f(a.g(), b.g()),
+            f(a.b(), b.b()),
+        )
+    }
+
+    let hw = (rect.width() * 0.34).min(rect.height() * 0.225);
+    let w = hw * 2.0;
+    let h = (hw * 3.15).min(rect.height() * 0.96);
+    let cx = rect.center().x;
+    let top = rect.center().y - h * 0.5;
+    let r_top = hw * 0.86;
+    let r_bot = hw * 0.88;
+    let hwf = |t: f32| -> f32 {
+        // 顶部略窄、中段最宽、底部收一点，贴近真实鼠标的轮廓
+        let prof = {
+            let top = 1.0 - 0.13 * (1.0 - (t / 0.42).min(1.0)).powf(1.6);
+            let bot = 1.0 - 0.07 * ((t - 0.62).max(0.0) / 0.38).powf(1.7);
+            (top * bot).clamp(0.80, 1.0)
+        };
+        let dy = t * h;
+        let (d, r) = if dy < r_top {
+            (r_top - dy, r_top)
+        } else if dy > h - r_bot {
+            (dy - (h - r_bot), r_bot)
+        } else {
+            (0.0, 1.0)
+        };
+        let inset = if d <= 0.0 {
+            0.0
+        } else {
+            r - (r * r - d * d).max(0.0).sqrt()
+        };
+        (hw * prof - inset).max(0.0)
+    };
+    let y_of = |t: f32| top + h * t;
+
+    // 落地阴影
+    let mut shadow = Vec::with_capacity(32);
+    for i in 0..32 {
+        let a = i as f32 / 32.0 * std::f32::consts::TAU;
+        shadow.push(Pos2::new(
+            cx + w * 0.46 * a.cos(),
+            top + h * 1.005 + h * 0.028 * a.sin(),
+        ));
+    }
+    p.add(egui::Shape::convex_polygon(
+        shadow,
+        Color32::from_rgba_unmultiplied(0x18, 0x1d, 0x26, 16),
+        Stroke::NONE,
+    ));
+
+    // 机身渐变
+    const N: usize = 64;
+    let body_rows: Vec<(Pos2, Pos2, Color32)> = (0..=N)
+        .map(|i| {
+            let t = i as f32 / N as f32;
+            let y = y_of(t);
+            let hw_t = hwf(t);
+            (
+                Pos2::new(cx - hw_t, y),
+                Pos2::new(cx + hw_t, y),
+                mix(
+                    Color32::from_rgb(0xfd, 0xfd, 0xfe),
+                    Color32::from_rgb(0xe5, 0xe8, 0xef),
+                    t.powf(1.15),
+                ),
+            )
+        })
+        .collect();
+    strip(p, &body_rows);
+
+    // 轮廓
+    let mut outline: Vec<Pos2> = (0..=N)
+        .map(|i| {
+            let t = i as f32 / N as f32;
+            Pos2::new(cx - hwf(t), y_of(t))
+        })
+        .collect();
+    outline.extend((0..=N).rev().map(|i| {
+        let t = i as f32 / N as f32;
+        Pos2::new(cx + hwf(t), y_of(t))
+    }));
+    p.add(egui::Shape::line(
+        outline,
+        Stroke {
+            width: 1.1,
+            color: Color32::from_rgb(0xd8, 0xdc, 0xe4),
+        },
+    ));
+
+    // 左右键：0~0.40
+    const SPLIT: f32 = 0.40;
+    let gap = 1.6_f32;
+    let blue_hi = Color32::from_rgb(0x44, 0x82, 0xff);
+    let blue_lo = Color32::from_rgb(0x27, 0x60, 0xf0);
+    let white_hi = Color32::from_rgb(0xfc, 0xfd, 0xfe);
+    let white_lo = Color32::from_rgb(0xee, 0xf1, 0xf6);
+
+    let right_rows: Vec<(Pos2, Pos2, Color32)> = (0..=N / 2)
+        .map(|i| {
+            let t = SPLIT * i as f32 / (N / 2) as f32;
+            let (a, b) = if selected == 1 {
+                (blue_hi, blue_lo)
+            } else {
+                (white_hi, white_lo)
+            };
+            (
+                Pos2::new(cx + gap, y_of(t)),
+                Pos2::new(cx + hwf(t), y_of(t)),
+                mix(a, b, t / SPLIT),
+            )
+        })
+        .collect();
+    strip(p, &right_rows);
+
+    let left_rows: Vec<(Pos2, Pos2, Color32)> = (0..=N / 2)
+        .map(|i| {
+            let t = SPLIT * i as f32 / (N / 2) as f32;
+            let (a, b) = if selected == 0 {
+                (blue_hi, blue_lo)
+            } else {
+                (white_hi, white_lo)
+            };
+            (
+                Pos2::new(cx - hwf(t), y_of(t)),
+                Pos2::new(cx - gap, y_of(t)),
+                mix(a, b, t / SPLIT),
+            )
+        })
+        .collect();
+    strip(p, &left_rows);
+
+    // 左右键与后盖的分界线
+    p.line_segment(
+        [
+            Pos2::new(cx - hwf(SPLIT), y_of(SPLIT)),
+            Pos2::new(cx + hwf(SPLIT), y_of(SPLIT)),
+        ],
+        Stroke {
+            width: 1.0,
+            color: Color32::from_rgba_unmultiplied(0x9a, 0xa2, 0xaf, 90),
+        },
+    );
+
+    // 滚轮
+    let wheel = Rect::from_min_max(
+        Pos2::new(cx - w * 0.046, y_of(0.115)),
+        Pos2::new(cx + w * 0.046, y_of(0.255)),
+    );
+    let wheel_on = matches!(selected, 2 | 3 | 4);
+    p.rect(
+        wheel,
+        egui::Rounding::same(w * 0.046),
+        if wheel_on {
+            accent
+        } else {
+            Color32::from_rgb(0x2c, 0x30, 0x37)
+        },
+        Stroke {
+            width: 1.0,
+            color: Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 30),
+        },
+    );
+    for k in 1..4 {
+        let y = wheel.min.y + wheel.height() * k as f32 / 4.0;
+        p.line_segment(
+            [
+                Pos2::new(wheel.min.x + w * 0.012, y),
+                Pos2::new(wheel.max.x - w * 0.012, y),
+            ],
+            Stroke {
+                width: 1.0,
+                color: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 26),
+            },
+        );
+    }
+    // 滚轮上/下指示
+    if matches!(selected, 3 | 4) {
+        let dir = if selected == 3 { -1.0 } else { 1.0 };
+        let yy = wheel.center().y - dir * wheel.height() * 0.20;
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(cx, yy - dir * 3.0),
+                Pos2::new(cx - 3.6, yy + dir * 2.4),
+                Pos2::new(cx + 3.6, yy + dir * 2.4),
+            ],
+            Color32::WHITE,
+            Stroke::NONE,
+        ));
+    }
+
+    // 侧键（前进 / 后退）
+    for (idx, t) in [(5usize, 0.455_f32), (6, 0.575)] {
+        let x0 = cx - hwf(t) + w * 0.030;
+        let b = Rect::from_min_size(
+            Pos2::new(x0, y_of(t) - h * 0.022),
+            Vec2::new(w * 0.105, h * 0.044),
+        );
+        let on = selected == idx;
+        p.rect(
+            b,
+            egui::Rounding::same(w * 0.030),
+            if on {
+                accent
+            } else {
+                Color32::from_rgb(0xe8, 0xeb, 0xf1)
+            },
+            Stroke {
+                width: 1.0,
+                color: Color32::from_rgba_unmultiplied(0xb4, 0xba, 0xc6, 120),
+            },
+        );
+    }
+
+    // DPI 键
+    let dpi = Rect::from_center_size(
+        Pos2::new(cx, y_of(0.315)),
+        Vec2::new(w * 0.115, h * 0.030),
+    );
+    p.rect(
+        dpi,
+        egui::Rounding::same(h * 0.015),
+        if selected == 7 {
+            accent
+        } else {
+            Color32::from_rgb(0xe8, 0xeb, 0xf1)
+        },
+        Stroke {
+            width: 1.0,
+            color: Color32::from_rgba_unmultiplied(0xb4, 0xba, 0xc6, 120),
+        },
+    );
 }
 
 pub fn centered_text(ui: &mut Ui, rect: Rect, text: &str, font: FontId, color: Color32) {

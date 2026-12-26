@@ -43,7 +43,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         |app, ui, cw| {
             card(ui, Vec2::new(cw, h), |ui| {
                 let iw = inner(cw);
-                card_head(ui, iw, "鼠标固件", "全局寄存器 0x00:0x10");
+                card_head(ui, iw, "鼠标固件", "只读 · 官方同源");
                 ui.add_space(6.0);
                 let big = ui.painter().layout(
                     dash(&fw),
@@ -56,7 +56,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 ui.add_space(4.0);
                 para(
                     ui,
-                    "读 0x00:0x10 起的 4 字节小端，单位 1/100（145 → V1.45）。这条路径与官方 A HUB 的 getFWVersion 同源，纯只读，不发解锁帧。",
+                    "从设备读 4 字节小端版本号，单位 1/100（145 → V1.45）。这条路径与官方 A HUB 的 getFWVersion 同源，纯只读，不发解锁帧。",
                     f_tiny(),
                     FAINT,
                     iw,
@@ -89,7 +89,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 ui.add_space(4.0);
                 para(
                     ui,
-                    "接收器版本不在 bank 寄存器里，它走 0x7D2–0x7E0 的独立消息族，需要 65 字节特征报告 —— 而本机这台设备的 rid 0/1 都返回 87，只有 33 字节通道可用。所以这里留空，不猜数字。",
+                    "接收器版本不在配置组里，它走一套独立的 65 字节消息族 —— 而本机这台设备的特征通道只返回 33 字节，通道不够。所以这里留空，不猜数字。",
                     f_tiny(),
                     FAINT,
                     iw,
@@ -108,7 +108,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         ui.add_space(6.0);
         para(
             ui,
-            "官方刷写路径是「换 PID 重新枚举进 bootloader」：24AE:1411 变成 bootloader 的 PID 0x4611，再走 HID-DFU 或 WCH 串口 ISP。镜像 2MB（code_2M.bin），刷前会校验 0x1FFFFF 上限、codeSize 与 codeCrc。",
+            "官方刷写路径是「换 PID 重新枚举进 bootloader」：设备从 24AE:1411 切到 bootloader 专用 PID，再走 HID-DFU 或 WCH 串口 ISP。镜像 2MB（code_2M.bin），刷前会校验容量上限、codeSize 与 codeCrc。",
             f_small(),
             MUTED,
             iw,
@@ -126,7 +126,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             ui,
             iw,
             &format!(
-                "VT3S HUB {} · 只读固件通道 · 全部写入仅限配置组寄存器（0x88/0xC8/0x80/0x81/0xC0…0xDC）",
+                "VT3S HUB {} · 只读固件通道 · 全部写入仅限板载配置组",
                 APP_VERSION
             ),
         );

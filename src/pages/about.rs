@@ -45,14 +45,14 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 let iw = inner(cw);
                 card_head(ui, iw, "协议要点", "24AE:1411");
                 ui.add_space(8.0);
-                kv(ui, iw, "控制端点", "0xFF00 / 0x000E · 输出 33B · rid 0x06");
-                kv(ui, iw, "特征端点", "0xFF00 / 0x000F · 特征 33B · rid 0x08");
-                kv(ui, iw, "状态端点", "0xFF00 / 0x0002 · 输入 19B · rid 0x07");
+                kv(ui, iw, "控制端点", "输出 33 字节 · 报文 06");
+                kv(ui, iw, "特征端点", "特征 33 字节 · 报文 08");
+                kv(ui, iw, "状态端点", "输入 19 字节 · 报文 07");
                 rule(ui, iw);
                 kv(ui, iw, "读帧", "06 A5 A4 len addr bank");
                 kv(ui, iw, "写帧", "06 A5 A5 len addr bank 00 00 data…");
                 kv(ui, iw, "应答", "ACK 01 成功 / 02 忙 / 00 非法");
-                kv(ui, iw, "配置组", "bank = 0x08 + 4 × group");
+                kv(ui, iw, "配置组", "3 组 · 每组 4 个字节区");
             });
         },
     );
@@ -61,11 +61,11 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let h2 = 230.0;
     card(ui, Vec2::new(w, h2), |ui| {
         let iw = inner(w);
-        card_head(ui, iw, "安全边界", "只碰 HID 厂商寄存器");
+        card_head(ui, iw, "安全边界", "只碰鼠标自己的厂商通道");
         ui.add_space(8.0);
         para(
             ui,
-            "不加载内核驱动、不签名、不注入任何进程、不挂钩输入、不读游戏内存、不做全局热键拦截。所有写入都是板载配置寄存器，写入后立刻回读校验，任一项不一致立即停止并报出具体 bank/addr。唯一改到系统的操作是「Windows 指针速度」与「关闭指针加速」两项，它们走 SystemParametersInfo，随改随撤。",
+            "不加载内核驱动、不签名、不注入任何进程、不挂钩输入、不读游戏内存、不做全局热键拦截。所有写入都是板载配置项，写入后立刻回读校验，任一项不一致立即停止并报出具体位置。唯一改到系统的操作是「Windows 指针速度」与「关闭指针加速」两项，它们走 SystemParametersInfo，随改随撤。",
             f_small(),
             MUTED,
             iw,

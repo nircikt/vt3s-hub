@@ -839,12 +839,12 @@ impl Hid {
         for (addr, key) in singles {
             let v = self
                 .read(bank, addr, 1)
-                .map_err(|e| format!("{}（寄存器 {:02X}:{:02X}）", e, bank, addr))?;
+                .map_err(|e| format!("{}（配置项 {:02X}:{:02X}）", e, bank, addr))?;
             snap.set_single(key, v[0]);
         }
         let blob = self
             .read(bank, 0xDC, 7)
-            .map_err(|e| format!("性能块 0xDC：{}", e))?;
+            .map_err(|e| format!("性能参数读取失败：{}", e))?;
         snap.performance_blob.copy_from_slice(&blob[..7]);
 
         if let Ok(v) = self.read(0x00, 0x60, 1) {

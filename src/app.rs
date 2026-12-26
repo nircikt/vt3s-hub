@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.15";
+pub const APP_VERSION: &str = "1.0.16";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -86,6 +86,7 @@ pub struct App {
     pub remap_key: usize,
     pub remap_mode: usize,
     pub remap_tab: usize,
+    pub remap_pick: String,
     #[allow(dead_code)]
     pub param_tab: usize,
     pub debounce_tab: usize,
@@ -142,6 +143,12 @@ impl App {
             .and_then(|s| s.parse::<usize>().ok())
             .and_then(|n| Page::ALL.get(n).copied())
             .unwrap_or(Page::Overview);
+        let rtab = args
+            .iter()
+            .position(|a| a == "--rtab")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
 
         let live_seed = link.live();
         App {
@@ -163,7 +170,8 @@ impl App {
             dpi_independent: false,
             remap_key: 0,
             remap_mode: 0,
-            remap_tab: 0,
+            remap_tab: rtab.min(2),
+            remap_pick: String::new(),
             param_tab: 0,
             debounce_tab: 0,
             system_speed: sys::get_mouse_speed() as f32,
@@ -283,6 +291,8 @@ impl eframe::App for App {
             self.apply_at = None;
         }
         let busy = hw_busy || self.apply_at.is_some();
+
+        self.titlebar(ctx);
 
         // 侧栏
         egui::SidePanel::left("nav")
@@ -687,6 +697,102 @@ impl App {
         );
         ui.painter()
             .galley(Pos2::new(mark.max.x + 12.0, rect.min.y + 25.0), meta, FAINT);
+    }
+
+    /// 自绘标题栏：按用户要求去掉窗口标题文字，只留图标 + 最小化/最大化/关闭。
+    fn titlebar(&mut self, ctx: &egui::Context) {
+        const H: f32 = 36.0;
+        const BW: f32 = 46.0;
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        egui::TopBottomPanel::top("winbar")
+            .exact_height(H)
+            .frame(egui::Frame::none().fill(PANEL))
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rect.min.x, rect.max.y - 0.5),
+                        Pos2::new(rect.max.x, rect.max.y - 0.5),
+                    ],
+                    egui::Stroke {
+                        width: 1.0,
+                        color: BORDER_SOFT,
+                    },
+                );
+
+                // 空白处拖动窗口，双击切换最大化
+                let drag = Rect::from_min_max(
+                    rect.min,
+                    Pos2::new(rect.max.x - BW * 3.0, rect.max.y),
+                );
+                let bar = ui.interact(drag, Id::new("winbar-drag"), Sense::click_and_drag());
+                if bar.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if bar.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                }
+
+                // 右侧三个窗口按钮
+                for i in 0..3 {
+                    let r = Rect::from_min_size(
+                        Pos2::new(rect.max.x - BW * 3.0 + BW * i as f32, rect.min.y),
+                        Vec2::new(BW, H),
+                    );
+                    let resp = ui.interact(r, Id::new(("winbtn", i)), Sense::click());
+                    let close = i == 2;
+                    if resp.hovered() {
+                        let fill = if close {
+                            Color32::from_rgb(0xE8, 0x11, 0x23)
+                        } else {
+                            Color32::from_rgb(0xEC, 0xEE, 0xF1)
+                        };
+                        ui.painter().rect_filled(r, 0.0, fill);
+                    }
+                    let fg = if resp.hovered() && close {
+                        Color32::WHITE
+                    } else {
+                        TEXT
+                    };
+                    let c = r.center();
+                    let stroke = egui::Stroke {
+                        width: 1.1,
+                        color: fg,
+                    };
+                    match i {
+                        0 => {
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(c.x - 5.0, c.y + 0.5),
+                                    Pos2::new(c.x + 5.0, c.y + 0.5),
+                                ],
+                                stroke,
+                            );
+                        }
+                        1 => {
+                            let sq = Rect::from_center_size(c, Vec2::splat(9.0));
+                            ui.painter().rect_stroke(sq, 1.0, stroke);
+                        }
+                        _ => {
+                            for (a, b) in [
+                                (Vec2::new(-4.5, -4.5), Vec2::new(4.5, 4.5)),
+                                (Vec2::new(4.5, -4.5), Vec2::new(-4.5, 4.5)),
+                            ] {
+                                ui.painter()
+                                    .line_segment([c + a, c + b], stroke);
+                            }
+                        }
+                    }
+                    if resp.clicked() {
+                        match i {
+                            0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                            1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max)),
+                            _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        }
+                    }
+                }
+            });
     }
 
 }
