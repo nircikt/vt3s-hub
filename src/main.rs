@@ -12,6 +12,8 @@ mod offset;
 mod pages;
 mod sys;
 mod theme;
+#[cfg(windows)]
+mod tray;
 mod widgets;
 
 use eframe::egui;

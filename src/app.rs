@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.4";
+pub const APP_VERSION: &str = "1.0.5";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -97,6 +97,17 @@ pub struct App {
     pub shot_page: Page,
     pub shot_delay: f64,
     pub frames: u32,
+    /// A HUB 式即时生效：草稿变化后待写入的防抖计时（秒）
+    pub apply_at: Option<f64>,
+    /// 最近一次已下发的设置，避免同一份草稿重复写入
+    pub last_applied: Option<crate::model::Settings>,
+    /// 系统托盘图标与电量提示（Windows）
+    #[cfg(windows)]
+    pub tray: Option<crate::tray::AppTray>,
+    #[cfg(windows)]
+    pub tray_icon_state: (i32, bool),
+    #[cfg(windows)]
+    pub tray_native_text: String,
 }
 
 impl App {
@@ -157,6 +168,14 @@ impl App {
             shot_page: page,
             shot_delay,
             frames: 0,
+            apply_at: None,
+            last_applied: None,
+            #[cfg(windows)]
+            tray: crate::tray::AppTray::new("VT3S HUB · 电量 —"),
+            #[cfg(windows)]
+            tray_icon_state: (-2, false),
+            #[cfg(windows)]
+            tray_native_text: "电量 —".to_string(),
         }
     }
 
@@ -170,6 +189,7 @@ impl App {
 
     pub fn apply(&mut self) {
         let settings = self.edit.clone();
+        self.last_applied = Some(settings.clone());
         self.link.send(Job::Apply(settings));
     }
 }
@@ -182,6 +202,18 @@ impl eframe::App for App {
         }
         let now = ctx.input(|i| i.time);
         self.fps = ctx.input(|i| i.stable_dt).recip().min(240.0);
+
+        // 系统托盘：官方图标 + 实时电量；左键点击恢复/聚焦窗口
+        #[cfg(windows)]
+        {
+            if let Some(tray) = &self.tray {
+                if tray.take_activate() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+        }
 
         // 首次连接成功 / 重新连接后把快照灌进编辑区
         let (epoch, connected, note, err) = {
@@ -199,6 +231,8 @@ impl eframe::App for App {
                 self.dpi_sel = self.edit.active_index;
                 self.loaded_epoch = epoch;
                 self.epoch_seen = epoch;
+                self.last_applied = None;
+                self.apply_at = None;
             }
         }
         // 脏状态由「编辑区 vs 板载快照」实时算出，不依赖每个控件手动打标记
@@ -208,7 +242,44 @@ impl eframe::App for App {
             .map(|s| crate::model::Settings::from_snap(s) != self.edit)
             .unwrap_or(false);
         self.live = self.link.live();
-        let busy = self.link.busy.load(Ordering::Relaxed);
+        let hw_busy = self.link.busy.load(Ordering::Relaxed);
+
+        // 托盘电量文本与徽标：只在电量变化时写入
+        #[cfg(windows)]
+        {
+            let bat = self.live.battery;
+            let chg = self.live.charging;
+            let text = battery_text(&self.live);
+            let tip = format!("{} · 电量 {}", APP_NAME, text);
+            if let Some(tray) = &self.tray {
+                tray.update_text(&tip);
+                if self.tray_icon_state != (bat, chg) {
+                    self.tray_icon_state = (bat, chg);
+                    if let Some(icon) = crate::tray::battery_badge_icon(bat, chg) {
+                        let _ = tray.set_icon(icon);
+                    }
+                }
+            }
+            if self.tray_native_text != text {
+                self.tray_native_text = text.clone();
+                crate::tray::set_native_tray_tooltip(APP_NAME, &text);
+            }
+        }
+        // 与官方 A HUB 一致：设置一改就自动下发，不需要「应用到鼠标」按钮
+        let pending = self.last_applied.as_ref() != Some(&self.edit);
+        if self.dirty && pending && connected && !hw_busy {
+            match self.apply_at {
+                None => self.apply_at = Some(now + 0.08),
+                Some(at) if now >= at => {
+                    self.apply();
+                    self.apply_at = None;
+                }
+                _ => {}
+            }
+        } else if !self.dirty || !pending {
+            self.apply_at = None;
+        }
+        let busy = hw_busy || self.apply_at.is_some();
 
         // 侧栏
         egui::SidePanel::left("nav")
@@ -251,36 +322,29 @@ impl eframe::App for App {
                     ui.add_space(2.0);
                 }
 
-                // 应用区：顶栏去掉后，把「应用到鼠标 / 状态 / 刷新」收进侧栏底部
+                // 应用区：A HUB 式即时生效，不再放「应用到鼠标」按钮
                 let footer_h = 56.0;
-                let action_h = 84.0;
+                let action_h = 34.0;
                 let action_rect = Rect::from_min_size(
-                    Pos2::new(ui.max_rect().min.x, ui.max_rect().max.y - footer_h - action_h),
+                    Pos2::new(ui.max_rect().min.x, ui.max_rect().max.y - footer_h - action_h - 6.0),
                     Vec2::new(w, action_h),
                 );
                 let hint = if !connected {
                     ("未连接设备", BAD)
                 } else if busy {
-                    ("正在读写设备…", FAINT)
+                    ("正在写入板载…", FAINT)
                 } else if self.dirty {
-                    ("有未写入的修改", WARN)
+                    ("准备写入…", WARN)
                 } else if err.is_some() {
                     ("上次写入失败", BAD)
                 } else {
-                    ("与板载一致", FAINT)
+                    ("改动即时生效 · 与板载一致", FAINT)
                 };
                 ui.scope_builder(
                     egui::UiBuilder::new()
                         .max_rect(action_rect)
                         .layout(Layout::top_down(Align::Min)),
                     |ui| {
-                        let resp = ui.add_enabled_ui(connected, |ui| {
-                            button(ui, "apply", "应用到鼠标", Btn::Primary, w)
-                        });
-                        if resp.inner.clicked() && connected {
-                            self.apply();
-                        }
-                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             let g = ui.painter().layout(hint.0.to_string(), f_tiny(), hint.1, f32::INFINITY);
                             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
@@ -425,6 +489,9 @@ impl eframe::App for App {
 
         if busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        if self.apply_at.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
 
         // 截图自检：跑够若干帧后抓一张客户区图，然后退出
