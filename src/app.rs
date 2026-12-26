@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.14";
+pub const APP_VERSION: &str = "1.0.15";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {

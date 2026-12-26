@@ -21,16 +21,18 @@ pub fn load_cached_status() -> Option<(i32, bool, String)> {
     // 上次退出时可能正好在重写缓存（截断→写入），读一次拿到空文件就重试，
     // 避免启动瞬间把「读取中」带上屏。
     for _ in 0..3 {
-        if let Some(v) = read_cached_once() {
+        if let Some(v) = read_cached_once(cache_path()) {
             return Some(v);
         }
         std::thread::sleep(std::time::Duration::from_millis(30));
     }
-    None
+    // 还是读不出来（旧版本写了一半就被杀掉，留下半截文件）：退到 .bak。
+    // .bak 也是「写完整才 rename」，所以内容一定是完整的。
+    read_cached_once(cache_path().map(|p| p.with_extension("bak")))
 }
 
-fn read_cached_once() -> Option<(i32, bool, String)> {
-    let text = std::fs::read_to_string(cache_path()?).ok()?;
+fn read_cached_once(path: Option<std::path::PathBuf>) -> Option<(i32, bool, String)> {
+    let text = std::fs::read_to_string(path?).ok()?;
     let mut battery = -1i32;
     let mut charging = false;
     let mut connection = String::new();
@@ -64,8 +66,13 @@ pub fn save_cached_status(battery: i32, charging: bool, connection: &str) {
         "battery={battery}\ncharging={}\nconnection={connection}\n",
         if charging { 1 } else { 0 }
     );
-    if std::fs::write(&tmp, body).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    if std::fs::write(&tmp, &body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        // 再留一份 .bak：主文件哪天被截断（断电/被杀），下次启动还能拿到电量
+        let bak = path.with_extension("bak");
+        let btmp = path.with_extension("baktmp");
+        if std::fs::write(&btmp, &body).is_ok() {
+            let _ = std::fs::rename(&btmp, &bak);
+        }
     }
 }
 
