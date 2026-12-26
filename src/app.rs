@@ -1,0 +1,505 @@
+use crate::link::{DevLink, Job};
+use crate::model::{DeviceStatus, Settings, Snap};
+use crate::offset::{Config as OffsetConfig, Filter as OffsetFilter};
+use crate::pages;
+use crate::theme::*;
+use crate::widgets::*;
+use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, Vec2};
+use std::sync::atomic::Ordering;
+
+pub const APP_NAME: &str = "VT3S HUB";
+pub const APP_VERSION: &str = "1.0.0";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Overview,
+    Dpi,
+    Remap,
+    Perf,
+    Params,
+    Mouse,
+    Offset,
+    Firmware,
+    About,
+}
+
+impl Page {
+    pub const ALL: [Page; 9] = [
+        Page::Overview,
+        Page::Dpi,
+        Page::Remap,
+        Page::Perf,
+        Page::Params,
+        Page::Mouse,
+        Page::Offset,
+        Page::Firmware,
+        Page::About,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Overview => "概览",
+            Page::Dpi => "DPI 设置",
+            Page::Remap => "改键",
+            Page::Perf => "性能",
+            Page::Params => "参数",
+            Page::Mouse => "鼠标设置",
+            Page::Offset => "虚拟偏移",
+            Page::Firmware => "固件",
+            Page::About => "关于",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Page::Overview => Icon::Grid,
+            Page::Dpi => Icon::Target,
+            Page::Remap => Icon::Keys,
+            Page::Perf => Icon::Bolt,
+            Page::Params => Icon::Sliders,
+            Page::Mouse => Icon::Mouse,
+            Page::Offset => Icon::Wave,
+            Page::Firmware => Icon::Chip,
+            Page::About => Icon::Info,
+        }
+    }
+}
+
+pub struct App {
+    pub page: Page,
+    pub link: DevLink,
+    pub edit: Settings,
+    pub snap: Option<Snap>,
+    pub live: DeviceStatus,
+    pub dirty: bool,
+    pub epoch_seen: u64,
+    pub loaded_epoch: u64,
+    pub toast: Option<(String, f64)>,
+    pub font_path: String,
+    pub fps: f32,
+    pub offset_cfg: OffsetConfig,
+    pub offset_filter: OffsetFilter,
+    pub offset_enabled: bool,
+    pub dpi_sel: usize,
+    pub remap_key: usize,
+    pub remap_mode: usize,
+    pub remap_tab: usize,
+    #[allow(dead_code)]
+    pub param_tab: usize,
+    pub system_speed: f32,
+    #[allow(dead_code)]
+    pub scale: f32,
+    pub show_log: bool,
+    /// 调试用：--shot <path.ppm> 截一张图后退出；--page N 直接打开第 N 页
+    pub shot: Option<String>,
+    pub shot_delay: f64,
+    pub frames: u32,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> App {
+        let font_path = install_fonts(&cc.egui_ctx);
+        install_style(&cc.egui_ctx);
+        cc.egui_ctx.set_pixels_per_point(cc.egui_ctx.pixels_per_point());
+
+        let link = DevLink::new(cc.egui_ctx.clone());
+        link.send(Job::Connect);
+
+        let args: Vec<String> = std::env::args().collect();
+        let shot = args
+            .iter()
+            .position(|a| a == "--shot")
+            .and_then(|i| args.get(i + 1))
+            .cloned();
+        let shot_delay = args
+            .iter()
+            .position(|a| a == "--wait")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(3.0);
+        let page = args
+            .iter()
+            .position(|a| a == "--page")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<usize>().ok())
+            .and_then(|n| Page::ALL.get(n).copied())
+            .unwrap_or(Page::Overview);
+
+        App {
+            page,
+            link,
+            edit: Settings::default(),
+            snap: None,
+            live: DeviceStatus::default(),
+            dirty: false,
+            epoch_seen: 0,
+            loaded_epoch: 0,
+            toast: None,
+            font_path,
+            fps: 0.0,
+            offset_cfg: OffsetConfig::default(),
+            offset_filter: OffsetFilter::new(OffsetConfig::default()),
+            offset_enabled: true,
+            dpi_sel: 0,
+            remap_key: 0,
+            remap_mode: 0,
+            remap_tab: 0,
+            param_tab: 0,
+            system_speed: 10.0,
+            scale: 1.0,
+            show_log: false,
+            shot,
+            shot_delay,
+            frames: 0,
+        }
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, now: f64) {
+        self.toast = Some((text.into(), now));
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn apply(&mut self) {
+        let settings = self.edit.clone();
+        self.link.send(Job::Apply(settings));
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = ctx.input(|i| i.time);
+        self.fps = ctx.input(|i| i.stable_dt).recip().min(240.0);
+
+        // 首次连接成功 / 重新连接后把快照灌进编辑区
+        let (epoch, connected, note, err) = {
+            let st = self.link.state.lock().unwrap();
+            (st.epoch, st.connected, st.last_action.clone(), st.error.clone())
+        };
+        if let Some(snap) = self.link.snapshot() {
+            self.snap = Some(snap);
+        }
+        // epoch 在握手的瞬间就自增，但快照要等 refresh 读完才到位，所以这里等「快照真有」再灌编辑区
+        if self.loaded_epoch != epoch {
+            if let Some(snap) = self.snap.clone() {
+                self.edit = Settings::from_snap(&snap);
+                self.dpi_sel = self.edit.active_index;
+                self.loaded_epoch = epoch;
+                self.epoch_seen = epoch;
+            }
+        }
+        // 脏状态由「编辑区 vs 板载快照」实时算出，不依赖每个控件手动打标记
+        self.dirty = self
+            .snap
+            .as_ref()
+            .map(|s| crate::model::Settings::from_snap(s) != self.edit)
+            .unwrap_or(false);
+        self.live = self.link.live();
+        let busy = self.link.busy.load(Ordering::Relaxed);
+
+        // 侧栏
+        egui::SidePanel::left("nav")
+            .exact_width(SIDEBAR_W)
+            .resizable(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(PANEL)
+                    .inner_margin(egui::Margin::symmetric(16.0, 18.0)),
+            )
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rect.max.x + 16.0, rect.min.y),
+                        Pos2::new(rect.max.x + 16.0, rect.max.y),
+                    ],
+                    egui::Stroke {
+                        width: 1.0,
+                        color: BORDER_SOFT,
+                    },
+                );
+                self.brand(ui);
+                ui.add_space(18.0);
+                let w = ui.available_width();
+                let mut label = String::from("控制台");
+                label.push('\u{2009}');
+                let galley =
+                    ui.painter()
+                        .layout(label.to_uppercase(), f_tiny(), FAINT, f32::INFINITY);
+                ui.painter()
+                    .galley(Pos2::new(ui.cursor().min.x + 4.0, ui.cursor().min.y), galley, FAINT);
+                ui.add_space(22.0);
+
+                for p in Page::ALL {
+                    let active = self.page == p;
+                    if nav_item(ui, p.label(), p.icon(), p.label(), active, w).clicked() {
+                        self.page = p;
+                    }
+                    ui.add_space(2.0);
+                }
+
+                // 应用区：顶栏去掉后，把「应用到鼠标 / 状态 / 刷新」收进侧栏底部
+                let footer_h = 56.0;
+                let action_h = 84.0;
+                let action_rect = Rect::from_min_size(
+                    Pos2::new(ui.max_rect().min.x, ui.max_rect().max.y - footer_h - action_h),
+                    Vec2::new(w, action_h),
+                );
+                let hint = if !connected {
+                    ("未连接设备", BAD)
+                } else if busy {
+                    ("正在读写设备…", FAINT)
+                } else if self.dirty {
+                    ("有未写入的修改", WARN)
+                } else if err.is_some() {
+                    ("上次写入失败", BAD)
+                } else {
+                    ("与板载一致", FAINT)
+                };
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(action_rect)
+                        .layout(Layout::top_down(Align::Min)),
+                    |ui| {
+                        let resp = ui.add_enabled_ui(connected, |ui| {
+                            button(ui, "apply", "应用到鼠标", Btn::Primary, w)
+                        });
+                        if resp.inner.clicked() && connected {
+                            self.apply();
+                            self.toast("正在写入板载配置…", now);
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let g = ui.painter().layout(hint.0.to_string(), f_tiny(), hint.1, f32::INFINITY);
+                            let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                            ui.painter().galley(r.min, g, hint.1);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_button(ui, "refresh", Icon::Refresh, 24.0).clicked() {
+                                    self.link.send(Job::Refresh);
+                                }
+                            });
+                        });
+                    },
+                );
+
+                // 底部状态
+                let y = ui.max_rect().max.y - footer_h;
+                let footer = Rect::from_min_size(
+                    Pos2::new(ui.max_rect().min.x, y),
+                    Vec2::new(w, footer_h),
+                );
+                ui.painter().rect_filled(footer, round(R_SM), PANEL_RAISED);
+                if ui.interact(footer, Id::new("devfooter"), Sense::click()).clicked() {
+                    self.show_log = !self.show_log;
+                }
+                let dot_color = if connected { OK } else { BAD };
+                ui.painter()
+                    .circle_filled(Pos2::new(footer.min.x + 14.0, footer.min.y + 20.0), 4.0, dot_color);
+                let state_text = if connected {
+                    format!("已连接 · {:04X}", self.link.state.lock().map(|s| s.pid).unwrap_or(0))
+                } else {
+                    "未检测到设备".to_string()
+                };
+                let g1 = ui
+                    .painter()
+                    .layout(state_text, f_tiny(), TEXT, f32::INFINITY);
+                ui.painter()
+                    .galley(Pos2::new(footer.min.x + 26.0, footer.min.y + 12.0), g1, TEXT);
+                let g2 = ui.painter().layout(
+                    format!("VT3S HUB {} · Rust", APP_VERSION),
+                    f_tiny(),
+                    FAINT,
+                    f32::INFINITY,
+                );
+                ui.painter()
+                    .galley(Pos2::new(footer.min.x + 26.0, footer.min.y + 31.0), g2, FAINT);
+            });
+
+        // 内容
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(CONTENT_PAD);
+                        let inner_w = ui.available_width() - CONTENT_PAD * 2.0;
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(Rect::from_min_size(
+                                    Pos2::new(
+                                        ui.cursor().min.x + CONTENT_PAD,
+                                        ui.cursor().min.y,
+                                    ),
+                                    Vec2::new(inner_w, ui.available_height()),
+                                ))
+                                .layout(Layout::top_down(Align::Min)),
+                            |ui| match self.page {
+                                Page::Overview => pages::overview::show(self, ui, inner_w),
+                                Page::Dpi => pages::dpi::show(self, ui, inner_w),
+                                Page::Remap => pages::remap::show(self, ui, inner_w),
+                                Page::Perf => pages::perf::show(self, ui, inner_w),
+                                Page::Params => pages::params::show(self, ui, inner_w),
+                                Page::Mouse => pages::mouse::show(self, ui, inner_w),
+                                Page::Offset => pages::offset_page::show(self, ui, inner_w),
+                                Page::Firmware => pages::firmware::show(self, ui, inner_w),
+                                Page::About => pages::about::show(self, ui, inner_w),
+                            },
+                        );
+                        ui.add_space(40.0);
+                    });
+            });
+
+        // 日志浮层（点顶栏状态可开）
+        if self.show_log {
+            let log_lines = self
+                .link
+                .state
+                .lock()
+                .map(|s| s.log.clone())
+                .unwrap_or_default();
+            let mut open = true;
+            egui::Window::new("运行日志")
+                .open(&mut open)
+                .default_pos(Pos2::new(420.0, 180.0))
+                .default_width(520.0)
+                .show(ctx, |ui| {
+                    for line in log_lines.iter().rev().take(24) {
+                        ui.label(egui::RichText::new(line).size(FS_TINY).color(MUTED));
+                    }
+                });
+            self.show_log = open;
+        }
+
+        // toast
+        if let Some((text, at)) = self.toast.clone() {
+            if now - at > 3.2 {
+                self.toast = None;
+            } else {
+                let screen = ctx.screen_rect();
+                let galley = ctx.fonts(|f| {
+                    f.layout(
+                        text.clone(),
+                        f_h1(),
+                        Color32::WHITE,
+                        screen.width() - 120.0,
+                    )
+                });
+                let size = galley.size() + Vec2::new(36.0, 20.0);
+                let rect = Rect::from_center_size(
+                    Pos2::new(screen.center().x, screen.max.y - 70.0),
+                    size,
+                );
+                let p = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    Id::new("toast"),
+                ));
+                p.rect(rect, round(999.0), TEXT, egui::Stroke::NONE);
+                p.galley(
+                    Pos2::new(
+                        rect.center().x - galley.size().x * 0.5,
+                        rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    Color32::WHITE,
+                );
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
+
+        if busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+
+        // 截图自检：跑够若干帧后抓一张客户区图，然后退出
+        self.frames += 1;
+        if let Some(path) = self.shot.clone() {
+            // 窗口静止时 egui 不会重绘，这里主动要帧，等到 --wait 指定的时间点
+            ctx.request_repaint();
+            // 窗口尺寸为 0（还没真正显示出来）时抓图会让 eframe 的 read_screen_rgba 崩掉，先等尺寸
+            let sized = ctx.screen_rect().width() > 200.0 && ctx.screen_rect().height() > 200.0;
+            if now >= self.shot_delay && self.frames > 4 && sized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+                self.shot_delay = f64::INFINITY;
+            }
+            let image = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(img) = image {
+                write_ppm(&path, &img);
+                self.shot = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
+        if note.is_empty() {
+            // 首次进入时触发一次状态刷新，保证电量尽快到位
+            if self.live.battery < 0 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(600));
+            }
+        }
+        let _ = Align2::LEFT_TOP;
+    }
+}
+
+impl App {
+    fn brand(&self, ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+        let mark = Rect::from_min_size(rect.min + Vec2::new(0.0, 5.0), Vec2::splat(34.0));
+        ui.painter().rect_filled(mark, round(10.0), accent_soft(28));
+        icon(
+            ui.painter(),
+            Rect::from_center_size(mark.center(), Vec2::splat(19.0)),
+            Icon::Mouse,
+            ACCENT,
+        );
+        let name = ui
+            .painter()
+            .layout(APP_NAME.to_string(), h2_font(), TEXT, f32::INFINITY);
+        ui.painter()
+            .galley(Pos2::new(mark.max.x + 11.0, rect.min.y + 4.0), name, TEXT);
+        let meta = ui.painter().layout(
+            "RAPOO VT3S CONSOLE".to_string(),
+            f_tiny(),
+            FAINT,
+            f32::INFINITY,
+        );
+        ui.painter()
+            .galley(Pos2::new(mark.max.x + 12.0, rect.min.y + 25.0), meta, FAINT);
+    }
+
+}
+
+fn h2_font() -> egui::FontId {
+    egui::FontId::proportional(16.0)
+}
+
+/// 把 egui 抓到的客户区像素写成 PPM（无第三方依赖，便于外部转 PNG 核对）
+fn write_ppm(path: &str, img: &egui::ColorImage) {
+    let [w, h] = img.size;
+    let mut out: Vec<u8> = Vec::with_capacity(w * h * 3 + 32);
+    out.extend_from_slice(format!("P6\n{} {}\n255\n", w, h).as_bytes());
+    for px in &img.pixels {
+        let a = px.to_array();
+        out.extend_from_slice(&a[..3]);
+    }
+    match std::fs::write(path, &out) {
+        Ok(_) => eprintln!("[shot] {} ({}x{})", path, w, h),
+        Err(e) => eprintln!("[shot] 写入失败：{}", e),
+    }
+}
+
+fn battery_text(st: &DeviceStatus) -> String {
+    if st.battery < 0 {
+        "电量 —".to_string()
+    } else if st.charging {
+        format!("{}% 充电中", st.battery)
+    } else {
+        format!("{}%", st.battery)
+    }
+}

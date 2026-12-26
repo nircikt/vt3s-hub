@@ -1,0 +1,258 @@
+#![allow(dead_code)]
+// 页面公用排版件：部分辅助函数暂未被引用
+pub mod about;
+pub mod dpi;
+pub mod firmware;
+pub mod mouse;
+pub mod offset_page;
+pub mod overview;
+pub mod params;
+pub mod perf;
+pub mod remap;
+
+use crate::app::App;
+use crate::theme::*;
+use crate::widgets::*;
+use eframe::egui::{self, Align, FontId, Layout, Pos2, Rect, Sense, Ui, Vec2};
+
+pub fn upper_spaced(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        out.push('\u{2009}');
+    }
+    out.to_uppercase()
+}
+
+/// 页面标题区：eyebrow + h1 + 说明 + 右上角徽标
+pub fn heading(
+    _app: &mut App,
+    ui: &mut Ui,
+    width: f32,
+    eyebrow_text: &str,
+    title: &str,
+    desc: &str,
+    badge: Option<(&str, Tone)>,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 78.0), Sense::hover());
+    let p = ui.painter();
+    let eb = p.layout(
+        upper_spaced(eyebrow_text),
+        FontId::proportional(FS_EYEBROW),
+        FAINT,
+        f32::INFINITY,
+    );
+    p.galley(Pos2::new(rect.min.x, rect.min.y + 2.0), eb, FAINT);
+    let t = p.layout(title.to_string(), f_h1(), TEXT, f32::INFINITY);
+    p.galley(Pos2::new(rect.min.x, rect.min.y + 18.0), t, TEXT);
+    let d = p.layout(desc.to_string(), f_small(), MUTED, (width - 280.0).max(220.0));
+    p.galley(Pos2::new(rect.min.x, rect.min.y + 54.0), d, MUTED);
+    if let Some((text, tone)) = badge {
+        let (bg, fg) = tone_colors(tone);
+        let g = p.layout(text.to_string(), f_tiny(), fg, f32::INFINITY);
+        let pill = Rect::from_min_size(
+            Pos2::new(rect.max.x - (g.size().x + 26.0), rect.min.y + 12.0),
+            Vec2::new(g.size().x + 26.0, 26.0),
+        );
+        p.rect_filled(pill, round(999.0), bg);
+        p.circle_filled(Pos2::new(pill.min.x + 12.0, pill.center().y), 3.0, fg);
+        p.galley(
+            Pos2::new(pill.min.x + 20.0, pill.center().y - g.size().y * 0.5),
+            g,
+            fg,
+        );
+    }
+}
+
+/// 两列：左侧占 frac，右侧占其余；回调拿到（ui, 该列宽度）
+pub fn cols2(
+    ui: &mut Ui,
+    app: &mut App,
+    width: f32,
+    gap: f32,
+    h: f32,
+    frac: f32,
+    left: impl FnOnce(&mut App, &mut Ui, f32),
+    right: impl FnOnce(&mut App, &mut Ui, f32),
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    let lw = ((width - gap) * frac).round();
+    let rw = width - gap - lw;
+    let lrect = Rect::from_min_size(rect.min, Vec2::new(lw, h));
+    let rrect = Rect::from_min_size(
+        Pos2::new(rect.min.x + lw + gap, rect.min.y),
+        Vec2::new(rw, h),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(lrect)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| left(app, ui, lw),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rrect)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| right(app, ui, rw),
+    );
+}
+
+/// 三等分列
+pub fn cols3(
+    ui: &mut Ui,
+    width: f32,
+    gap: f32,
+    h: f32,
+    mut each: impl FnMut(usize, &mut Ui, f32),
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    let cw = ((width - gap * 2.0) / 3.0).round();
+    for i in 0..3 {
+        let x = rect.min.x + (cw + gap) * i as f32;
+        let r = Rect::from_min_size(Pos2::new(x, rect.min.y), Vec2::new(cw, h));
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(r)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| each(i, ui, cw),
+        );
+    }
+}
+
+/// 卡片内可用宽度
+pub fn inner(cw: f32) -> f32 {
+    cw - CARD_PAD * 2.0
+}
+
+/// 一组「标签 + 滑杆 + 数值」的行
+pub fn slider_row(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    width: f32,
+    fmt: impl Fn(f32) -> String,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+    let p = ui.painter();
+    let lg = p.layout(label.to_string(), f_small(), MUTED, f32::INFINITY);
+    p.galley(Pos2::new(rect.min.x, rect.min.y + 3.0), lg, MUTED);
+    let vg = p.layout(fmt(*value), f_small(), TEXT, f32::INFINITY);
+    p.galley(
+        Pos2::new(rect.max.x - vg.size().x, rect.min.y + 3.0),
+        vg,
+        TEXT,
+    );
+    slider(ui, id, value, min, max, step, width);
+}
+
+/// 开关行
+pub fn switch_row(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    hint: &str,
+    on: &mut bool,
+    width: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::hover());
+    let p = ui.painter();
+    let lg = p.layout(label.to_string(), f_small(), TEXT, f32::INFINITY);
+    p.galley(Pos2::new(rect.min.x, rect.min.y + 2.0), lg, TEXT);
+    let hg = p.layout(hint.to_string(), f_tiny(), FAINT, width - 60.0);
+    p.galley(Pos2::new(rect.min.x, rect.min.y + 21.0), hg, FAINT);
+    let sw_rect = Rect::from_min_size(
+        Pos2::new(rect.max.x - 44.0, rect.center().y - 12.0),
+        Vec2::new(44.0, 24.0),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(sw_rect)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            switch(ui, id, on);
+        },
+    );
+}
+
+/// 小块可选项（chip）
+pub fn chip(ui: &mut Ui, id: &str, label: &str, selected: bool, w: f32, h: f32) -> bool {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let resp = ui.interact(rect, egui::Id::new(id), Sense::click());
+    if resp.hovered() {
+        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let (bg, fg, border) = if selected {
+        (accent_soft(26), ACCENT_STRONG, alpha(ACCENT, 120))
+    } else if resp.hovered() {
+        (PANEL_RAISED, TEXT, BORDER)
+    } else {
+        (PANEL, MUTED, BORDER_SOFT)
+    };
+    p.rect(
+        rect,
+        round(R_XS + 2.0),
+        bg,
+        egui::Stroke {
+            width: 1.0,
+            color: border,
+        },
+    );
+    let g = p.layout(label.to_string(), f_small(), fg, f32::INFINITY);
+    p.galley(
+        Pos2::new(
+            rect.center().x - g.size().x * 0.5,
+            rect.center().y - g.size().y * 0.5,
+        ),
+        g,
+        fg,
+    );
+    resp.clicked()
+}
+
+/// 只读键值行
+pub fn kv(ui: &mut Ui, width: f32, key: &str, value: &str) {
+    kv_row(ui, width, key, value, TEXT);
+}
+
+pub fn spacer(ui: &mut Ui, h: f32) {
+    ui.add_space(h);
+}
+
+pub fn note(ui: &mut Ui, width: f32, text: &str) {
+    hint_box(ui, width, text, Tone::Neutral);
+}
+
+pub fn bool_text(v: bool) -> &'static str {
+    if v {
+        "开"
+    } else {
+        "关"
+    }
+}
+
+pub fn dash(v: &str) -> String {
+    if v.is_empty() {
+        "—".to_string()
+    } else {
+        v.to_string()
+    }
+}
+
+pub fn count_fmt(v: f32) -> String {
+    format!("{:.0}", v)
+}
+
+pub fn float1(v: f32) -> String {
+    format!("{:.1}", v)
+}
+
+pub fn pct(v: f32) -> String {
+    format!("{:.0}%", v)
+}
+
+pub fn unused(_: &mut App, _: &mut Ui) {}
