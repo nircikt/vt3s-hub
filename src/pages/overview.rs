@@ -4,7 +4,65 @@ use crate::model::{polling_to_hz, PerfMode, MAX_DPI, MIN_DPI};
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{self, Align, Color32, FontId, Id, Layout, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Align, Color32, Id, Layout, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+
+/// 概览卡里换档位的左右小箭头：手绘 chevron，hover 出浅底圆，点一次挪一档
+fn mode_arrow(ui: &mut Ui, id: &str, dir: i32, enabled: bool) -> bool {
+    let size = 24.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let rid = Id::new(id);
+    let resp = ui.interact(rect, rid, Sense::click());
+    let hot = resp.hovered() && enabled;
+    if hot {
+        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+    }
+    if hot {
+        ui.painter()
+            .circle_filled(rect.center(), size * 0.5, ACCENT_SOFT);
+    }
+    let color = if !enabled {
+        FAINT
+    } else if hot {
+        TEXT
+    } else {
+        MUTED
+    };
+    let c = rect.center();
+    let apex = Pos2::new(c.x + 2.6 * dir as f32, c.y);
+    let back = Pos2::new(c.x - 2.0 * dir as f32, c.y);
+    let st = Stroke {
+        width: 1.7,
+        color,
+    };
+    ui.painter()
+        .line_segment([Pos2::new(back.x, back.y - 5.0), apex], st);
+    ui.painter()
+        .line_segment([Pos2::new(back.x, back.y + 5.0), apex], st);
+    resp.clicked() && enabled
+}
+
+/// 在回报率允许的档位区间里循环换档：dir=1 下一档，dir=-1 上一档
+fn step_mode(cur: Option<PerfMode>, lo: u8, hi: u8, dir: i32) -> PerfMode {
+    let lo_i = lo as i32;
+    let span = (hi as i32 - lo_i + 1).max(1);
+    let base = match cur {
+        Some(m) => {
+            let c = m as i32;
+            if c < lo_i || c > hi as i32 {
+                if dir > 0 {
+                    lo_i - 1
+                } else {
+                    hi as i32 + 1
+                }
+            } else {
+                c
+            }
+        }
+        None => lo_i - 1,
+    };
+    let next = (base - lo_i + dir).rem_euclid(span) + lo_i;
+    PerfMode::from_code(next as u8).unwrap_or(PerfMode::Office)
+}
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let connected = app.snap.is_some();
@@ -124,46 +182,90 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         |app, ui, cw| {
             card(ui, Vec2::new(cw, h1), |ui| {
                 let iw = inner(cw);
-                card_head(ui, iw, "性能状态", "与「性能」页同步");
-                ui.add_space(18.0);
+                card_head(ui, iw, "性能状态", "");
+                ui.add_space(16.0);
 
+                let now = ui.input(|i| i.time);
+                let (lo, hi) = PerfMode::allowed_for_polling(app.edit.polling_hz);
                 let mode = PerfMode::from_code(app.edit.performance_blob[0]);
+                let mut pick: Option<PerfMode> = None;
+
                 para(ui, "性能模式", f_tiny(), MUTED, iw);
-                ui.add_space(5.0);
-                h2(ui, mode.map(PerfMode::name).unwrap_or("—"));
-                ui.add_space(4.0);
+                ui.add_space(1.0);
+                ui.horizontal(|ui| {
+                    if mode_arrow(ui, "ov-mode-prev", -1, lo < hi) {
+                        pick = Some(step_mode(mode, lo, hi, -1));
+                    }
+                    let lab = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(mode.map(PerfMode::name).unwrap_or("—"))
+                                    .size(21.0)
+                                    .color(TEXT),
+                            )
+                            .selectable(false)
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("点名字或箭头换档");
+                    if lab.hovered() {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                    }
+                    if lab.clicked() {
+                        pick = Some(step_mode(mode, lo, hi, 1));
+                    }
+                    if mode_arrow(ui, "ov-mode-next", 1, lo < hi) {
+                        pick = Some(step_mode(mode, lo, hi, 1));
+                    }
+                    ui.add_space(2.0);
+                    para(
+                        ui,
+                        &match mode {
+                            Some(m) => m.en().to_string(),
+                            None => String::new(),
+                        },
+                        f_tiny(),
+                        FAINT,
+                        (iw * 0.5).min(160.0),
+                    );
+                });
                 para(
                     ui,
                     &match mode {
-                        Some(m) => format!("{} · {}", m.en(), m.detail()),
-                        None => "未识别的档位，去「性能」页重新选一次".to_string(),
+                        Some(m) => m.detail().to_string(),
+                        None => "未识别的档位，点箭头重新选一档".to_string(),
                     },
                     f_tiny(),
                     FAINT,
                     iw,
                 );
+                if let Some(m) = pick {
+                    if m as u8 != app.edit.performance_blob[0] {
+                        match app.edit.apply_perf_mode(m) {
+                            Err(msg) => app.toast(msg, now),
+                            Ok(_) => app.mark_dirty(),
+                        }
+                    }
+                }
 
-                ui.add_space(20.0);
-                rule(ui, iw);
                 ui.add_space(18.0);
+                rule(ui, iw);
+                ui.add_space(16.0);
 
                 para(ui, "通讯协议", f_tiny(), MUTED, iw);
-                ui.add_space(5.0);
-                para(
+                ui.add_space(6.0);
+                let mut sel = if app.edit.rf_protocol == 2 { 1 } else { 0 };
+                if segmented(
                     ui,
-                    if app.edit.rf_protocol == 2 {
-                        "初始协议"
-                    } else {
-                        "高效 turbo"
-                    },
-                    FontId::proportional(16.0),
-                    TEXT,
-                    iw,
-                );
+                    "ov-proto",
+                    &["高效 turbo", "初始协议"],
+                    &mut sel,
+                    (iw * 0.94).min(360.0),
+                ) {
+                    app.edit.rf_protocol = if sel == 1 { 2 } else { 0 };
+                    app.mark_dirty();
+                }
                 ui.add_space(4.0);
                 para(ui, "三组共用 · 切换后立即生效", f_tiny(), FAINT, iw);
-                ui.add_space(14.0);
-                note(ui, iw, "在「性能」页切换；写入板载后立即生效。");
             });
         },
     );
@@ -953,6 +1055,58 @@ fn step_button(ui: &mut Ui, id: Id, center: Pos2, label: &str, enabled: bool) ->
         );
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_mode_cycles_inside_open_range() {
+        let (lo, hi) = PerfMode::allowed_for_polling(1000);
+        assert_eq!((lo, hi), (0, 5));
+        assert_eq!(
+            step_mode(Some(PerfMode::Supercore), lo, hi, 1),
+            PerfMode::CompeteSupercore
+        );
+        assert_eq!(
+            step_mode(Some(PerfMode::FierceCompete), lo, hi, 1),
+            PerfMode::Office
+        );
+        assert_eq!(
+            step_mode(Some(PerfMode::Office), lo, hi, -1),
+            PerfMode::FierceCompete
+        );
+    }
+
+    #[test]
+    fn step_mode_respects_narrow_range() {
+        let (lo, hi) = PerfMode::allowed_for_polling(125);
+        assert_eq!((lo, hi), (0, 1));
+        assert_eq!(
+            step_mode(Some(PerfMode::Balanced), lo, hi, 1),
+            PerfMode::Office
+        );
+        assert_eq!(
+            step_mode(Some(PerfMode::Office), lo, hi, -1),
+            PerfMode::Balanced
+        );
+    }
+
+    #[test]
+    fn step_mode_enters_range_when_current_is_outside() {
+        let (lo, hi) = PerfMode::allowed_for_polling(8000);
+        assert_eq!((lo, hi), (3, 5));
+        // 8000Hz 下只能选 3..5：从低档位按「下一档」先落到 3，按「上一档」先落到 5
+        assert_eq!(
+            step_mode(Some(PerfMode::Office), lo, hi, 1),
+            PerfMode::Supercore
+        );
+        assert_eq!(
+            step_mode(Some(PerfMode::Office), lo, hi, -1),
+            PerfMode::FierceCompete
+        );
+    }
 }
 
 
