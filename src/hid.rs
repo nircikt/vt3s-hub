@@ -50,6 +50,9 @@ const HID_INTERFACE_GUID: Guid = Guid {
     d4: [0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30],
 };
 
+/// HID 设备接口 GUID 的字符串形式，用来按注册表实例拼出 `\\?\hid#...#{guid}` 路径
+const HID_IFACE_GUID_STR: &str = "{4d1e55b2-f16f-11cf-88cb-001111000030}";
+
 #[repr(C)]
 struct SpDevInterfaceData {
     cb_size: u32,
@@ -388,6 +391,44 @@ fn synthesize_siblings(all: &mut Vec<Iface>) {
     all.extend(cand);
 }
 
+/// 从注册表 `HKLM\SYSTEM\CurrentControlSet\Enum\HID` 直接列出本机所有 VID 24AE 的
+/// 顶层集合实例，拼成设备接口路径逐个探测。
+///
+/// SetupAPI 的 GUID_DEVINTERFACE_HID 枚举在本机只返回 3 个接口（col01..col03），
+/// vendor 集合（col05 控制 / col06 特征 / col09 状态）全都漏掉，导致电量读不到；
+/// 注册表里的 HID\VID_24AE&PID_1411&MI_0x&Col0x 实例是完整的，这条路径既准确又快。
+fn enumerate_pnp() -> Vec<Iface> {
+    let mut out = Vec::new();
+    let Ok(root) = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey("SYSTEM\\CurrentControlSet\\Enum\\HID")
+    else {
+        return out;
+    };
+    for name in root.enum_keys().flatten() {
+        let low = name.to_lowercase();
+        if !low.contains("vid_24ae") {
+            continue;
+        }
+        let Ok(sub) = root.open_subkey(&name) else {
+            continue;
+        };
+        for inst in sub.enum_keys().flatten() {
+            let path_s = format!(
+                "\\\\?\\hid#{}#{}#{}",
+                low,
+                inst.to_lowercase(),
+                HID_IFACE_GUID_STR
+            );
+            let mut path: Vec<u16> = path_s.encode_utf16().collect();
+            path.push(0);
+            if let Some(info) = probe_iface(path) {
+                out.push(info);
+            }
+        }
+    }
+    out
+}
+
 /// 打开一个候选路径读出 HID 能力；路径不存在或 VID 不符就返回 None。
 fn probe_iface(path: Vec<u16>) -> Option<Iface> {
     unsafe {
@@ -444,6 +485,29 @@ fn has_full_channel(all: &[Iface]) -> bool {
     ctrl && feat
 }
 
+/// 是否已经有状态（电量）输入通道
+fn has_status_channel(all: &[Iface]) -> bool {
+    all.iter()
+        .any(|i| i.usage_page == 0xFF00 && i.usage == 0x0002 && i.in_len >= 9)
+}
+
+/// 汇总所有能打开的接口：SetupAPI → 注册表实例（补 vendor 集合）→ 同父实例暴力补齐。
+/// 前两级就够用时不会进入最慢的暴力探测，启动耗时因此从数秒降到毫秒级。
+fn collect_all() -> Vec<Iface> {
+    let mut all = enumerate();
+    if !has_full_channel(&all) || !has_status_channel(&all) {
+        for info in enumerate_pnp() {
+            if !all.iter().any(|i| i.path == info.path) {
+                all.push(info);
+            }
+        }
+    }
+    if !has_full_channel(&all) || !has_status_channel(&all) {
+        synthesize_siblings(&mut all);
+    }
+    all
+}
+
 fn pick_control<'a>(group: &[&'a Iface]) -> Option<&'a Iface> {
     // 首选 usage 0x0E + 33 字节输出报告（VT3S 真机端点）
     group
@@ -485,7 +549,7 @@ fn pick_status<'a>(group: &[&'a Iface]) -> Option<&'a Iface> {
             // 兜底必须排除控制/特征端点，否则会把 33 字节的输出端点当成状态通道
             group.iter().find(|i| {
                 i.usage_page == 0xFF00
-                    && i.in_len >= 19
+                    && i.in_len >= 9
                     && i.in_len <= 64
                     && i.usage != 0x000E
                     && i.usage != 0x000F
@@ -527,14 +591,16 @@ impl Drop for Hid {
 
 impl Hid {
     pub fn open() -> Result<Hid, String> {
-        // 官方 A HUB 同时在跑时，SetupAPI 偶尔只枚举出一半接口，重试几次再下结论
+        // 注册表补齐后一次就能拿全端点，重试只为覆盖接收器刚插上/刚从休眠唤醒的瞬间
         let mut last_err = String::new();
-        for attempt in 0..7 {
+        for attempt in 0..3 {
             match Hid::open_once() {
                 Ok(dev) => return Ok(dev),
                 Err(e) => {
                     last_err = e;
-                    unsafe { Sleep(140 + attempt * 90) };
+                    if attempt < 2 {
+                        unsafe { Sleep(120) };
+                    }
                 }
             }
         }
@@ -542,14 +608,11 @@ impl Hid {
     }
 
     fn open_once() -> Result<Hid, String> {
-        let mut all = enumerate();
+        let all = collect_all();
         if all.is_empty() {
             return Err("未检测到雷柏设备（VID 24AE）。请确认鼠标已连接，或接收器已插入 USB。".into());
         }
-        // 枚举缺端点时（A HUB 同时占用设备最容易出现）先按父实例路径补齐，再做挑选
-        if !has_full_channel(&all) {
-            synthesize_siblings(&mut all);
-        }
+        // collect_all 已经把注册表实例整进来，这里不再需要二次补齐
         let mut order: Vec<u16> = vec![0x1411, 0x1410, 0x1406, 0x4606, 0x4611];
         for i in &all {
             if !order.contains(&i.pid) {
@@ -841,7 +904,7 @@ pub fn diag() -> String {
 
 /// 写入通道探针：逐个 access 组合 + WriteFile/HidD_SetOutputReport 都试一遍
 pub fn probe_write(out: &mut String) {
-    let all = enumerate();
+    let all = collect_all();
     let group: Vec<&Iface> = all.iter().filter(|i| i.pid == 0x1411).collect();
     let Some(ctrl) = pick_control(&group) else {
         out.push_str("probe: no control iface\n");
@@ -892,8 +955,14 @@ pub fn probe_write(out: &mut String) {
 
 pub fn diag_full() -> String {
     let mut out = String::new();
-    let all = enumerate();
-    out.push_str(&format!("interfaces(VID 24AE) = {}\n", all.len()));
+    let setupapi_count = enumerate().len();
+    let all = collect_all();
+    out.push_str(&format!(
+        "interfaces(VID 24AE) = {} (setupapi={} merged={})\n",
+        all.len(),
+        setupapi_count,
+        all.len()
+    ));
     for i in &all {
         out.push_str(&format!(
             "  pid={:04X} up={:04X} usage={:04X} in={} out={} feat={} r={} w={} path={}\n",
@@ -927,6 +996,10 @@ pub fn diag_full() -> String {
     out.push_str(&format!(
         "pick_status  = {:?}\n",
         pick_status(&group).map(|i| i.usage)
+    ));
+    out.push_str(&format!(
+        "status_path  = {:?}\n",
+        pick_status(&group).map(|i| String::from_utf16_lossy(&i.path))
     ));
     match Hid::open() {
         Ok(dev) => {

@@ -447,16 +447,48 @@ pub fn slider(
             raw.clamp(min, max)
         }
     };
+    // 用上一帧的把手位置作为相对拖拽起点：指针在把手上按下去不会瞬移，
+    // 每次移动按像素换算成格数，再离散吸附，滑动速度和系统滑轨一致且不会抖。
+    let drag_origin = ui
+        .memory_mut(|m| m.data.get_temp::<Vec2>(rid))
+        .unwrap_or_else(|| {
+            Pos2::new(
+                rect.min.x + ((*value - min) / (max - min)).clamp(0.0, 1.0) * width,
+                rect.center().y,
+            )
+            .to_vec2()
+        });
     if resp.dragged() || resp.clicked() {
+        // 第一帧拖动记下按下位置，整段拖动都按相对位移走，不让把手跳到指针下
+        if ui.memory_mut(|m| m.data.get_temp::<Vec2>(rid)).is_none() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                ui.memory_mut(|m| m.data.insert_temp(rid, pos.to_vec2()));
+            }
+        }
         if let Some(pos) = resp.interact_pointer_pos() {
-            let t = ((pos.x - rect.min.x) / width).clamp(0.0, 1.0);
-            let raw = min + t * (max - min);
-            let clamped = snap(raw);
+            let clamped = if resp.dragged() {
+                // 拖动期间基于按下时的值 + 水平位移，避免把手跳到指针正中造成卡顿/来回弹
+                let px_per_step = if steps > 0.0 {
+                    (width / steps).max(1.0)
+                } else {
+                    width / (max - min).max(f32::EPSILON)
+                };
+                let delta = (pos.x - drag_origin.x) / px_per_step;
+                let idx = ((*value - min) / step.max(f32::EPSILON) + delta).round().max(0.0);
+                snap(min + idx * step.max(f32::EPSILON))
+            } else {
+                ui.memory_mut(|m| m.data.remove_temp::<Vec2>(rid));
+                let t = ((pos.x - rect.min.x) / width).clamp(0.0, 1.0);
+                snap(min + t * (max - min))
+            };
             if (clamped - *value).abs() > f32::EPSILON {
                 *value = clamped;
                 changed = true;
             }
         }
+    }
+    if resp.drag_stopped() {
+        ui.memory_mut(|m| m.data.remove_temp::<Vec2>(rid));
     }
     // 悬停时键盘 ← → 逐格微调，Shift+←/→ 一次跳 5 格
     if resp.hovered() {
@@ -793,40 +825,12 @@ pub fn angle_dial(
 
     let outer_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, total_h));
     let (_outer, outer_resp) = ui.allocate_exact_size(Vec2::new(width, total_h), Sense::hover());
-    // 7. 底部：左 ◀ 按钮、超大角度数字、右 ▶ 按钮
-    let ctrl_y = outer_rect.min.y + dial_h + 8.0 * scale;
-    let btn = 48.0 * scale;
-    let btn_left = Rect::from_min_size(
-        Pos2::new(outer_rect.min.x + 56.0 * scale, ctrl_y),
-        Vec2::splat(btn),
-    );
-    let btn_right = Rect::from_min_size(
-        Pos2::new(outer_rect.max.x - btn - 56.0 * scale, ctrl_y),
-        Vec2::splat(btn),
-    );
     // 表盘圆心与半径（不裁切整圆）
     let cx = outer_rect.center().x;
     let cy = outer_rect.min.y + dial_h * 0.5 + 8.0 * scale;
     let r_dots = 104.0 * scale; // 小圆点刻度半径
     let r_hub = 64.0 * scale; // 中心浅灰圆盘半径
     let needle_len = 86.0 * scale;
-    // 两个按钮用 egui 原生 interact：先分配交互层，确保 ◀ ▶ 命中区生效
-    let left_resp = ui.interact(btn_left, id.with("btn_left"), Sense::click());
-    let right_resp = ui.interact(btn_right, id.with("btn_right"), Sense::click());
-    let mut resp = outer_resp;
-    let mut step_delta = 0;
-    if left_resp.clicked() {
-        step_delta = -1;
-    } else if right_resp.clicked() {
-        step_delta = 1;
-    }
-    if step_delta != 0 {
-        let next = (*angle + step_delta).clamp(min, max);
-        if next != *angle {
-            *angle = next;
-            resp.mark_changed();
-        }
-    }
     let p = ui.painter();
 
     // 角度 → 屏幕坐标：-30° 在左侧、+30° 在右侧，0° 正上
@@ -884,8 +888,59 @@ pub fn angle_dial(
 
     // 5. 中心浅灰圆盘 + 蓝色指针 + 蓝色中心点
     p.circle_filled(Pos2::new(cx, cy), r_hub, HUB);
-    let a = (*angle as f32).clamp(min as f32, max as f32);
+    let mut a = (*angle as f32).clamp(min as f32, max as f32);
+
+    // 6. 弧面拖拽/点击交互层（相对按下位置逐度移动，不把指针映射到绝对角度，避免卡顿/跳变）
+    let dial_rect = Rect::from_min_size(
+        Pos2::new(outer_rect.min.x, outer_rect.min.y),
+        Vec2::new(width, dial_h),
+    );
+    let dial_id = id.with("dial");
+    let dial_resp = ui.interact(dial_rect, dial_id, Sense::click_and_drag());
+    let mut changed = false;
+    if dial_resp.dragged() || dial_resp.clicked() {
+        let start = ui.memory_mut(|m| m.data.get_temp::<Vec2>(dial_id));
+        if let Some(pos) = dial_resp.interact_pointer_pos() {
+            let start = start.unwrap_or_else(|| pos.to_vec2());
+            if dial_resp.dragged() {
+                ui.memory_mut(|m| m.data.insert_temp(dial_id, start));
+                let px_per_deg = (r_arc * std::f32::consts::FRAC_PI_6 / 60.0).max(1.0);
+                let delta = (pos.x - start.x) / px_per_deg;
+                let base = if dial_resp.drag_started() {
+                    *angle as f32
+                } else {
+                    a
+                };
+                let next = (base + delta).round().clamp(min as f32, max as f32) as i32;
+                if next != *angle {
+                    *angle = next;
+                    a = next as f32;
+                    changed = true;
+                }
+            } else {
+                ui.memory_mut(|m| m.data.remove_temp::<Vec2>(dial_id));
+                let dx = pos.x - cx;
+                let dy = -(pos.y - cy);
+                let deg = dy.atan2(dx).to_degrees();
+                let clamped = deg.round().clamp(min as f32, max as f32) as i32;
+                if clamped != *angle {
+                    *angle = clamped;
+                    a = clamped as f32;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if dial_resp.drag_stopped() {
+        ui.memory_mut(|m| m.data.remove_temp::<Vec2>(dial_id));
+    }
+    if dial_resp.hovered() {
+        ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
+    }
+
+    // 7. 指针 + 顶部蓝色倒三角 + 黄色圆点 + 超大角度数字
     let needle_top = Pos2::new(cx, cy - needle_len);
+    let p = ui.painter();
     p.line_segment(
         [Pos2::new(cx, cy), needle_top],
         Stroke {
@@ -894,8 +949,6 @@ pub fn angle_dial(
         },
     );
     p.circle_filled(Pos2::new(cx, cy), 17.0 * scale, BLUE);
-
-    // 6. 顶部蓝色倒三角 + 黄色圆点（黄色沿弧定位，蓝色三角固定在弧顶指示 0°）
     let marker = point(a, r_arc);
     let tri_y = point(0.0, r_arc).y + 8.0 * scale;
     let tri = vec![
@@ -908,37 +961,6 @@ pub fn angle_dial(
     p.circle_filled(marker, 11.0 * scale, YELLOW);
     p.circle_stroke(marker, 11.0 * scale, Stroke::new(2.0 * scale, BLUE));
 
-    // 7. 底部：左 ◀ / 超大角度数字 / 右 ▶ 圆角方块按钮（实际交互在绘制前通过
-    //    ctx.input 读取，避免被后续 allocate/interact 抢占点击）
-    let btn_fill = BLUE_SOFT;
-    p.rect_filled(btn_left, round(10.0 * scale), btn_fill);
-    p.rect_filled(btn_right, round(10.0 * scale), btn_fill);
-    let tri_s = 11.0 * scale;
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(btn_left.center().x + tri_s * 0.55, btn_left.center().y - tri_s),
-            Pos2::new(btn_left.center().x + tri_s * 0.55, btn_left.center().y + tri_s),
-            Pos2::new(btn_left.center().x - tri_s * 0.7, btn_left.center().y),
-        ],
-        BLUE,
-        Stroke::NONE,
-    ));
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(btn_right.center().x - tri_s * 0.55, btn_right.center().y - tri_s),
-            Pos2::new(btn_right.center().x - tri_s * 0.55, btn_right.center().y + tri_s),
-            Pos2::new(btn_right.center().x + tri_s * 0.7, btn_right.center().y),
-        ],
-        BLUE,
-        Stroke::NONE,
-    ));
-
-    // 弧面拖拽/点击交互层（只覆盖表盘区域，不争夺底部按钮的点击）
-    let dial_rect = Rect::from_min_size(
-        Pos2::new(outer_rect.min.x, outer_rect.min.y),
-        Vec2::new(width, dial_h),
-    );
-    let dial_resp = ui.interact(dial_rect, id.with("dial"), Sense::drag());
     let big = format!("{}°", *angle);
     let bg = p.layout(
         big.clone(),
@@ -947,25 +969,13 @@ pub fn angle_dial(
         f32::INFINITY,
     );
     p.galley(
-        Pos2::new(cx - bg.size().x * 0.5, ctrl_y + (btn - bg.size().y) * 0.5),
+        Pos2::new(cx - bg.size().x * 0.5, outer_rect.min.y + dial_h + 22.0 * scale),
         bg,
         TEXT,
     );
-
-    if dial_resp.dragged() || dial_resp.clicked() {
-        if let Some(pos) = dial_resp.interact_pointer_pos() {
-            let dx = pos.x - cx;
-            let dy = -(pos.y - cy); // 向上为正
-            let deg = dy.atan2(dx).to_degrees();
-            let clamped = deg.round().clamp(min as f32, max as f32) as i32;
-            if clamped != *angle {
-                *angle = clamped;
-                resp.mark_changed();
-            }
-        }
-    }
-    if dial_resp.hovered() || left_resp.hovered() || right_resp.hovered() {
-        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let mut resp = outer_resp;
+    if changed {
+        resp.mark_changed();
     }
     resp
 }

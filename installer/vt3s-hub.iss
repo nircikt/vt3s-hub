@@ -1,9 +1,9 @@
 ; VT3S HUB — Inno Setup 6 Unicode 安装脚本（Windows x64）
 ; 编译：ISCC.exe installer\vt3s-hub.iss
-; 产物：..\dist\VT3S-HUB-1.0.9-Setup.exe
+; 产物：..\dist\VT3S-HUB-{#MyAppVersion}-Setup.exe
 
 #define MyAppName "VT3S HUB"
-#define MyAppVersion "1.0.9"
+#define MyAppVersion "1.0.10"
 #define MyAppPublisher "nircikt"
 #define MyAppExeName "vt3s-hub.exe"
 
@@ -20,7 +20,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\dist
-OutputBaseFilename=VT3S-HUB-1.0.9-Setup
+OutputBaseFilename=VT3S-HUB-{#MyAppVersion}-Setup
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
@@ -57,3 +57,5 @@ begin
   else
     Result := ExpandConstant('{localappdata}\Programs\VT3S HUB');
 end;
+
+
