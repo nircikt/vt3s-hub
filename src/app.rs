@@ -2,13 +2,14 @@ use crate::link::{DevLink, Job};
 use crate::model::{DeviceStatus, Settings, Snap};
 use crate::offset::{Config as OffsetConfig, Filter as OffsetFilter};
 use crate::pages;
+use crate::sys;
 use crate::theme::*;
 use crate::widgets::*;
 use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, Vec2};
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.6";
+pub const APP_VERSION: &str = "1.0.9";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -89,6 +90,7 @@ pub struct App {
     pub param_tab: usize,
     pub debounce_tab: usize,
     pub system_speed: f32,
+    pub accel_off: bool,
     #[allow(dead_code)]
     pub scale: f32,
     pub show_log: bool,
@@ -106,6 +108,8 @@ pub struct App {
     pub tray: Option<crate::tray::AppTray>,
     #[cfg(windows)]
     pub tray_icon_state: (i32, bool),
+    /// GitHub Releases 自动更新
+    pub updater: crate::update::Updater,
 }
 
 impl App {
@@ -159,7 +163,8 @@ impl App {
             remap_tab: 0,
             param_tab: 0,
             debounce_tab: 0,
-            system_speed: 10.0,
+            system_speed: sys::get_mouse_speed() as f32,
+            accel_off: !sys::pointer_accel_enabled(),
             scale: 1.0,
             show_log: false,
             shot,
@@ -172,6 +177,7 @@ impl App {
             tray: crate::tray::AppTray::new("VT3S HUB · 电量 —"),
             #[cfg(windows)]
             tray_icon_state: (-2, false),
+            updater: crate::update::Updater::new(),
         }
     }
 
@@ -198,6 +204,7 @@ impl eframe::App for App {
         }
         let now = ctx.input(|i| i.time);
         self.fps = ctx.input(|i| i.stable_dt).recip().min(240.0);
+        self.updater.maybe_auto_check(ctx);
 
         // 系统托盘：官方图标 + 实时电量；左键点击恢复/聚焦窗口
         #[cfg(windows)]
@@ -396,6 +403,9 @@ impl eframe::App for App {
                     .show(ui, |ui| {
                         ui.add_space(CONTENT_PAD);
                         let inner_w = ui.available_width() - CONTENT_PAD * 2.0;
+                        if self.update_banner(ui, inner_w) {
+                            ui.add_space(GAP);
+                        }
                         ui.scope_builder(
                             egui::UiBuilder::new()
                                 .max_rect(Rect::from_min_size(
@@ -521,6 +531,130 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// 顶部更新横幅：发现新版本后自动出现，一键下载并静默覆盖安装。
+    fn update_banner(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+        use crate::update::Phase;
+        let st = self.updater.state();
+        let Some(rel) = st.release.clone() else { return false };
+        if st.dismissed.as_deref() == Some(rel.version.as_str()) {
+            return false;
+        }
+        if !matches!(
+            st.phase,
+            Phase::Available | Phase::Downloading | Phase::Ready | Phase::Installing | Phase::Failed
+        ) {
+            return false;
+        }
+        if st.phase == Phase::Failed && st.message.contains("检查更新失败") {
+            return false;
+        }
+
+        let title = match st.phase {
+            Phase::Downloading => format!("正在下载 v{}", rel.version),
+            Phase::Ready => format!("v{} 已就绪", rel.version),
+            Phase::Installing => format!("正在安装 v{}", rel.version),
+            Phase::Failed => "更新失败".to_string(),
+            _ => format!("发现新版本 v{}", rel.version),
+        };
+        let sub = match st.phase {
+            Phase::Downloading => format!(
+                "{:.1} MB / {:.1} MB · 下载完成后自动安装",
+                st.received as f64 / 1_048_576.0,
+                st.total.max(st.received) as f64 / 1_048_576.0
+            ),
+            Phase::Ready => "下载完成 · 点击立即安装，安装后自动重启".to_string(),
+            Phase::Installing => "安装器即将退出当前程序并覆盖旧版本".to_string(),
+            Phase::Failed => st.message.clone(),
+            _ => format!(
+                "当前 v{} · 一键下载并覆盖安装，板载设置与配置保留",
+                crate::update::current_version()
+            ),
+        };
+
+        let mut update_clicked = false;
+        let mut install_clicked = false;
+        let mut later_clicked = false;
+        egui::Frame::none()
+            .fill(Color32::WHITE)
+            .stroke(egui::Stroke::new(1.0_f32, BORDER))
+            .rounding(round(R_CARD))
+            .inner_margin(egui::Margin::symmetric(20.0, 13.0))
+            .show(ui, |ui| {
+                ui.set_width((width - 42.0).max(320.0));
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        let title_resp = ui.label(
+                            egui::RichText::new(title)
+                                .size(FS_H2)
+                                .color(TEXT)
+                                .strong(),
+                        );
+                        if !rel.notes.is_empty() {
+                            let notes: String = rel.notes.chars().take(600).collect();
+                            title_resp.on_hover_text(notes);
+                        }
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new(sub).size(FS_TINY).color(MUTED));
+                        if st.phase == Phase::Downloading {
+                            ui.add_space(7.0);
+                            let frac = if st.total > 0 {
+                                (st.received as f32 / st.total as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let (track, _) =
+                                ui.allocate_exact_size(Vec2::new(300.0, 5.0), Sense::hover());
+                            ui.painter().rect_filled(track, round(3.0), TRACK);
+                            let fill = Rect::from_min_size(
+                                track.min,
+                                Vec2::new(track.width() * frac, track.height()),
+                            );
+                            ui.painter().rect_filled(fill, round(3.0), ACCENT);
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        match st.phase {
+                            Phase::Available | Phase::Failed => {
+                                let text = if st.phase == Phase::Failed {
+                                    "重试"
+                                } else {
+                                    "立即更新"
+                                };
+                                if button(ui, "upd_now", text, Btn::Primary, 100.0).clicked() {
+                                    update_clicked = true;
+                                }
+                                if button(ui, "upd_later", "稍后", Btn::Ghost, 62.0).clicked() {
+                                    later_clicked = true;
+                                }
+                            }
+                            Phase::Ready => {
+                                if button(ui, "upd_install", "立即安装", Btn::Primary, 100.0)
+                                    .clicked()
+                                {
+                                    install_clicked = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    });
+                });
+            });
+
+        if update_clicked {
+            self.updater.download_async(ui.ctx().clone(), true);
+        }
+        if install_clicked {
+            match self.updater.install() {
+                Ok(()) => std::process::exit(0),
+                Err(e) => self.toast(format!("安装启动失败：{e}"), ui.input(|i| i.time)),
+            }
+        }
+        if later_clicked {
+            self.updater.dismiss(&rel.version);
+        }
+        true
+    }
+
     fn brand(&self, ui: &mut egui::Ui) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
         let mark = Rect::from_min_size(rect.min + Vec2::new(0.0, 5.0), Vec2::splat(34.0));

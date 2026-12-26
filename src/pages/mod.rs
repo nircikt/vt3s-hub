@@ -13,7 +13,7 @@ pub mod remap;
 use crate::app::App;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{self, Align, FontId, Layout, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{self, Align, FontId, Id, Layout, Pos2, Rect, Sense, Ui, Vec2};
 
 pub fn upper_spaced(text: &str) -> String {
     let mut out = String::new();
@@ -178,16 +178,61 @@ pub fn slider_row(
     width: f32,
     fmt: impl Fn(f32) -> String,
 ) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::hover());
+    // 右侧「− 数值 +」：滑杆再灵敏也留一个逐格微调的入口
+    let value_text = fmt(*value);
+    let value_w = ui
+        .painter()
+        .layout(value_text.clone(), f_small(), TEXT, f32::INFINITY)
+        .size()
+        .x;
+    let plus_rect = Rect::from_min_size(
+        Pos2::new(rect.max.x - 22.0, rect.min.y + 2.0),
+        Vec2::splat(22.0),
+    );
+    let minus_rect = Rect::from_min_size(
+        Pos2::new(plus_rect.min.x - 26.0, rect.min.y + 2.0),
+        Vec2::splat(22.0),
+    );
+    let value_pos = Pos2::new(
+        minus_rect.min.x - 8.0 - value_w,
+        rect.min.y + 4.0,
+    );
+    let minus_resp = ui.interact(minus_rect, Id::new((id, "minus")), Sense::click());
+    let plus_resp = ui.interact(plus_rect, Id::new((id, "plus")), Sense::click());
+    if minus_resp.hovered() || plus_resp.hovered() {
+        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+    }
+    if minus_resp.clicked() {
+        *value = (*value - step).clamp(min, max);
+    }
+    if plus_resp.clicked() {
+        *value = (*value + step).clamp(min, max);
+    }
     let p = ui.painter();
     let lg = p.layout(label.to_string(), f_small(), MUTED, f32::INFINITY);
-    p.galley(Pos2::new(rect.min.x, rect.min.y + 3.0), lg, MUTED);
-    let vg = p.layout(fmt(*value), f_small(), TEXT, f32::INFINITY);
-    p.galley(
-        Pos2::new(rect.max.x - vg.size().x, rect.min.y + 3.0),
-        vg,
-        TEXT,
-    );
+    p.galley(Pos2::new(rect.min.x, rect.min.y + 4.0), lg, MUTED);
+    let vg = p.layout(value_text, f_small(), TEXT, f32::INFINITY);
+    p.galley(value_pos, vg, TEXT);
+    for (r, sym, hot) in [
+        (minus_rect, "-", minus_resp.hovered()),
+        (plus_rect, "+", plus_resp.hovered()),
+    ] {
+        p.rect_filled(
+            r,
+            round(7.0),
+            if hot { accent_soft(40) } else { PANEL_RAISED },
+        );
+        let g = p.layout(sym.to_string(), f_small(), TEXT, f32::INFINITY);
+        p.galley(
+            Pos2::new(
+                r.center().x - g.size().x * 0.5,
+                r.center().y - g.size().y * 0.5,
+            ),
+            g,
+            TEXT,
+        );
+    }
     slider(ui, id, value, min, max, step, width);
 }
 

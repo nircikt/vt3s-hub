@@ -1,6 +1,7 @@
 use crate::app::{App, APP_NAME, APP_VERSION};
 use crate::pages::*;
 use crate::theme::*;
+use crate::update::Phase;
 use crate::widgets::*;
 use eframe::egui::{Ui, Vec2};
 
@@ -75,5 +76,52 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             iw,
             "仓库：https://github.com/nircikt/vt3s-hub　·　MIT License　·　问题反馈请附上「运行日志」浮层里的最后几行（点顶栏胶囊打开）。",
         );
+    });
+
+    ui.add_space(GAP);
+    let h3 = 156.0;
+    card(ui, Vec2::new(w, h3), |ui| {
+        let iw = inner(w);
+        card_head(ui, iw, "自动更新", "GitHub Releases");
+        ui.add_space(8.0);
+        let st = app.updater.state();
+        let status = match st.phase {
+            Phase::Idle => "启动后自动检查 · 每 6 小时复查一次".to_string(),
+            Phase::Checking => "正在检查更新…".to_string(),
+            Phase::UpToDate => format!("已是最新版本 v{APP_VERSION}"),
+            Phase::Available => format!(
+                "发现新版本 v{} · 可一键下载并覆盖安装",
+                st.release.as_ref().map(|r| r.version.as_str()).unwrap_or("?")
+            ),
+            Phase::Downloading => format!(
+                "正在下载 v{} · {:.1} / {:.1} MB",
+                st.release.as_ref().map(|r| r.version.as_str()).unwrap_or("?"),
+                st.received as f64 / 1_048_576.0,
+                st.total.max(st.received) as f64 / 1_048_576.0
+            ),
+            Phase::Ready => "安装包已下载完成".to_string(),
+            Phase::Installing => "正在安装更新…".to_string(),
+            Phase::Failed => format!("更新失败：{}", st.message),
+        };
+        para(ui, &status, f_small(), MUTED, iw);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if button(ui, "about_check_update", "检查更新", Btn::Ghost, 108.0).clicked() {
+                app.updater.check_async(ui.ctx().clone());
+            }
+            if matches!(st.phase, Phase::Available | Phase::Failed) {
+                if button(ui, "about_update_now", "下载并安装", Btn::Primary, 118.0).clicked() {
+                    app.updater.download_async(ui.ctx().clone(), true);
+                }
+            }
+            if st.phase == Phase::Ready {
+                if button(ui, "about_install_now", "立即安装", Btn::Primary, 108.0).clicked() {
+                    match app.updater.install() {
+                        Ok(()) => std::process::exit(0),
+                        Err(e) => app.toast(format!("安装启动失败：{e}"), ui.input(|i| i.time)),
+                    }
+                }
+            }
+        });
     });
 }

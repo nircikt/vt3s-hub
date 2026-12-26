@@ -421,7 +421,8 @@ pub fn slider(
     step: f32,
     width: f32,
 ) -> SliderOut {
-    let h = 26.0;
+    // 轨道本身只有 8px，但整行 36px 都是可点击/拖拽区域，鼠标不用瞄准细线。
+    let h = 36.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     let rid = Id::new(id);
     let resp = ui.interact(
@@ -433,18 +434,45 @@ pub fn slider(
         ui.output_mut(|o| o.cursor_icon = CursorIcon::PointingHand);
     }
     let mut changed = false;
+    let steps = if step > 0.0 {
+        ((max - min) / step).round().max(1.0)
+    } else {
+        0.0
+    };
+    let snap = |raw: f32| -> f32 {
+        if step > 0.0 {
+            let idx = ((raw - min) / step).round().clamp(0.0, steps);
+            (min + idx * step).clamp(min, max)
+        } else {
+            raw.clamp(min, max)
+        }
+    };
     if resp.dragged() || resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
             let t = ((pos.x - rect.min.x) / width).clamp(0.0, 1.0);
             let raw = min + t * (max - min);
-            let snapped = if step > 0.0 {
-                (raw / step).round() * step
-            } else {
-                raw
-            };
-            let clamped = snapped.clamp(min, max);
+            let clamped = snap(raw);
             if (clamped - *value).abs() > f32::EPSILON {
                 *value = clamped;
+                changed = true;
+            }
+        }
+    }
+    // 悬停时键盘 ← → 逐格微调，Shift+←/→ 一次跳 5 格
+    if resp.hovered() {
+        let (left, right, shift) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.modifiers.shift,
+            )
+        });
+        if left || right {
+            let dir = if right { 1.0 } else { -1.0 };
+            let amount = if shift { 5.0 } else { 1.0 };
+            let next = snap(*value + dir * amount * step.max(0.0));
+            if (next - *value).abs() > f32::EPSILON {
+                *value = next;
                 changed = true;
             }
         }
@@ -452,7 +480,7 @@ pub fn slider(
     let p = ui.painter();
     let track = Rect::from_center_size(
         Pos2::new(rect.center().x, rect.center().y),
-        Vec2::new(width, 6.0),
+        Vec2::new(width, 8.0),
     );
     p.rect_filled(track, round(3.0), TRACK);
     let t = (( *value - min) / (max - min)).clamp(0.0, 1.0);
@@ -462,10 +490,10 @@ pub fn slider(
         p.rect_filled(fill, round(3.0), ACCENT);
     }
     let center = Pos2::new(hx, rect.center().y);
-    p.circle_filled(center, 10.0, Color32::WHITE);
+    p.circle_filled(center, 12.0, Color32::WHITE);
     p.circle_stroke(
         center,
-        10.0,
+        12.0,
         Stroke {
             width: 1.2,
             color: if resp.hovered() || resp.dragged() {
@@ -476,7 +504,7 @@ pub fn slider(
         },
     );
     if resp.hovered() || resp.dragged() {
-        p.circle_filled(center, 4.0, ACCENT);
+        p.circle_filled(center, 5.0, ACCENT);
     }
     SliderOut {
         response: resp,
@@ -904,25 +932,6 @@ pub fn angle_dial(
         BLUE,
         Stroke::NONE,
     ));
-
-    // egui 的点击由后续控件消费；这里直接按窗口坐标命中按钮矩形做 ±1°
-    let click_delta = ui.ctx().input(|i| {
-        if !i.pointer.primary_clicked() {
-            return 0;
-        }
-        match i.pointer.interact_pos() {
-            Some(pos) if btn_left.contains(pos) => -1,
-            Some(pos) if btn_right.contains(pos) => 1,
-            _ => 0,
-        }
-    });
-    if click_delta != 0 {
-        let next = (*angle + click_delta).clamp(min, max);
-        if next != *angle {
-            *angle = next;
-            resp.mark_changed();
-        }
-    }
 
     // 弧面拖拽/点击交互层（只覆盖表盘区域，不争夺底部按钮的点击）
     let dial_rect = Rect::from_min_size(

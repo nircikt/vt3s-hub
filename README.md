@@ -3,7 +3,9 @@
 雷柏 **VT3S**（VID `24AE` / PID `1411`）的第三方配置台，用 Rust + egui 重写。
 单文件 exe、无内核驱动、无注入、无第三方运行时（不需要 .NET / VCRedist / WebView2）。
 
-当前版本：**v1.0.5**（发布说明见 [docs/release-notes-v1.0.5.md](docs/release-notes-v1.0.5.md)；历史版本：[v1.0.4](docs/release-notes-v1.0.4.md)、[v1.0.0](docs/release-notes-v1.0.0.md)、[v1.0.1](docs/release-notes-v1.0.1.md)）。
+当前版本：**v1.0.9**（发布说明见 [docs/release-notes-v1.0.9.md](docs/release-notes-v1.0.9.md)；历史版本：[v1.0.5](docs/release-notes-v1.0.5.md)、[v1.0.4](docs/release-notes-v1.0.4.md)、[v1.0.0](docs/release-notes-v1.0.0.md)、[v1.0.1](docs/release-notes-v1.0.1.md)）。
+
+启动后自动检查 GitHub Releases；发现新版本会在顶部弹出更新横幅，一键下载并静默覆盖安装旧版本，安装后自动重启。
 
 > 官方 A HUB 能做的都做，另外补了两个官方界面里没有的东西：**按键扫描率**（寄存器 `0x81`，官方 UI 不暴露但固件真实可读写）与**传感器虚拟偏移**（主机侧模型 + 评估）。
 
@@ -13,7 +15,7 @@
 
 提供两种分发方式：
 
-- **安装包**：`dist\VT3S-HUB-1.0.5-Setup.exe`（Inno Setup，简体中文 / English）——安装目录可选（默认优先 `D:\VT3S HUB`，无 D 盘时为 `%LOCALAPPDATA%\Programs\VT3S HUB`），可自由改到 C 盘或 D 盘；可选创建桌面快捷方式，安装结束可直接启动。
+- **安装包**：`dist\VT3S-HUB-1.0.9-Setup.exe`（Inno Setup，简体中文 / English）——安装目录可选（默认优先 `D:\VT3S HUB`，无 D 盘时为 `%LOCALAPPDATA%\Programs\VT3S HUB`），可自由改到 C 盘或 D 盘；可选创建桌面快捷方式，安装结束可直接启动。
 - **便携 exe**：`target\release\vt3s-hub.exe`（约 3.8 MB 单文件）——解压即用，不需要安装；也可用 `installer\install-local.ps1` 安装到指定目录并创建快捷方式。
 
 ## 功能
@@ -28,7 +30,7 @@
 | 鼠标设置 | 无线休眠、低电阈值、无线/有线模式、配对与出厂重置说明 |
 | 虚拟偏移 | ω 滑动窗口 + φ 积分 + 刚体补偿的传感器偏置模型，带合成轨迹评估 |
 | 固件 | 固件版本、接收器固件（读不到就显示 `—`）、刷写说明（本期不提供刷写入口） |
-| 关于 | 构建信息、协议要点、安全边界 |
+| 关于 | 构建信息、协议要点、安全边界、自动更新状态与手动检查入口 |
 
 ## 构建
 

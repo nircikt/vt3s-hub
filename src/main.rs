@@ -14,6 +14,7 @@ mod sys;
 mod theme;
 #[cfg(windows)]
 mod tray;
+mod update;
 mod widgets;
 
 use eframe::egui;
@@ -50,6 +51,103 @@ fn main() -> eframe::Result<()> {
                 println!("{p}");
             }
         }
+        return Ok(());
+    }
+    // 验收/排障：检查 GitHub 最新版本，写入报告后退出（GUI 子系统没有控制台）
+    if let Some(pos) = args.iter().position(|a| a == "--check-update") {
+        let out = args
+            .get(pos + 1)
+            .filter(|s| !s.starts_with("--"))
+            .cloned()
+            .unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join("vt3s-hub-check-update.txt")
+                    .display()
+                    .to_string()
+            });
+        let mut report = String::new();
+        match update::check_now() {
+            Ok(r) => {
+                let current = update::current_version();
+                report.push_str(&format!("current={current}\n"));
+                report.push_str(&format!("latest={}\n", r.version));
+                report.push_str(&format!("tag={}\n", r.tag));
+                report.push_str(&format!("setup={}\n", r.url));
+                report.push_str(&format!("size={}\n", r.size));
+                report.push_str(&format!(
+                    "digest={}\n",
+                    r.digest.as_deref().unwrap_or("")
+                ));
+                report.push_str(&format!(
+                    "newer={}\n",
+                    update::is_newer(&r.version, &current)
+                ));
+            }
+            Err(e) => {
+                report.push_str(&format!("error={e}\n"));
+            }
+        }
+        let _ = std::fs::write(&out, &report);
+        print!("{report}");
+        if report.starts_with("error=") {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    // 验收/排障：检查 + 下载 + 静默覆盖安装（正常使用时由界面按钮触发）
+    if let Some(pos) = args.iter().position(|a| a == "--self-update") {
+        let log_path = args
+            .get(pos + 1)
+            .filter(|s| !s.starts_with("--"))
+            .cloned()
+            .unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join("vt3s-hub-self-update.txt")
+                    .display()
+                    .to_string()
+            });
+        let say = |text: String| {
+            println!("{text}");
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+            {
+                let _ = writeln!(f, "{text}");
+            }
+        };
+        let _ = std::fs::write(&log_path, "");
+        let current = update::current_version();
+        let r = match update::check_now() {
+            Ok(r) => r,
+            Err(e) => {
+                say(format!("check-error={e}"));
+                std::process::exit(2);
+            }
+        };
+        if !update::is_newer(&r.version, &current) {
+            say(format!("already latest v{current}"));
+            return Ok(());
+        }
+        let dir = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("VT3S HUB")
+            .join("updates");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("VT3S-HUB-{}-Setup.exe", r.version));
+        say(format!("downloading {} -> {}", r.url, path.display()));
+        if let Err(e) = update::download_to(&r, &path) {
+            say(format!("download-error={e}"));
+            std::process::exit(2);
+        }
+        say(format!("downloaded {} bytes, sha256 ok", r.size));
+        if let Err(e) = update::spawn_installer(&path) {
+            say(format!("install-error={e}"));
+            std::process::exit(2);
+        }
+        say("installer started".to_string());
         return Ok(());
     }
     let options = eframe::NativeOptions {

@@ -4,7 +4,7 @@ use crate::pages::*;
 use crate::sys;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{Id, Ui};
+use eframe::egui::{Align, Id, Layout, Ui};
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let connected = app.snap.is_some();
@@ -54,9 +54,15 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                         app.toast(format!("系统指针速度已设为 {:.0}", v), now);
                     }
                 }
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    tinted(ui, "1", FAINT);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        tinted(ui, "20", FAINT);
+                    });
+                });
                 ui.add_space(18.0);
-                #[allow(unused_assignments)]
-                let mut accel_off = false;
+                let mut accel_off = app.accel_off;
                 switch_row(
                     ui,
                     "noaccel",
@@ -65,8 +71,21 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     &mut accel_off,
                     iw,
                 );
-                if accel_off {
-                    sys::disable_pointer_accel(true);
+                if accel_off != app.accel_off {
+                    app.accel_off = accel_off;
+                    let now = ui.input(|i| i.time);
+                    if sys::disable_pointer_accel(accel_off) {
+                        app.toast(
+                            if accel_off {
+                                "已关闭 Windows 指针加速"
+                            } else {
+                                "已恢复 Windows 指针加速"
+                            },
+                            now,
+                        );
+                    } else {
+                        app.toast("写入系统指针加速设置失败", now);
+                    }
                 }
                 ui.add_space(16.0);
                 note(
@@ -94,6 +113,16 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     app.edit.sensor_angle = ang;
                     app.mark_dirty();
                 }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if button(ui, "angle_reset", "复位到 0°", Btn::Ghost, 112.0).clicked()
+                        && app.edit.sensor_angle != 0
+                    {
+                        app.edit.sensor_angle = 0;
+                        app.mark_dirty();
+                    }
+                    tinted(ui, "左右按钮每次 ±1°", FAINT);
+                });
                 ui.add_space(18.0);
                 para(
                     ui,
@@ -127,6 +156,13 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     app.edit.lod_code = code;
                     app.mark_dirty();
                 }
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    tinted(ui, "1.0 mm", FAINT);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        tinted(ui, "2.0 mm", FAINT);
+                    });
+                });
                 ui.add_space(10.0);
                 tinted(
                     ui,
