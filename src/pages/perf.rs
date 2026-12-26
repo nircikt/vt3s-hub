@@ -99,7 +99,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         w,
         "performance",
         "性能",
-        "回报率、按键扫描率与按键防抖 —— 影响跟手程度和丢帧的全部开关。",
+        "回报率、按键扫描率与性能模式 —— 影响跟手程度和丢帧的全部开关。",
         Some((
             if connected { "板载已连接" } else { "未连接" },
             if connected { Tone::Ok } else { Tone::Bad },
@@ -182,65 +182,6 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             app.edit.key_scan_hz = HZ[sel];
             app.mark_dirty();
         }
-    });
-    ui.add_space(GAP);
-
-    // ---------- 按键防抖延迟（按下去抖 + 抬起去抖，同一张卡两个页签）
-    card_auto(ui, w, |ui| {
-        let iw = inner(w);
-        card_head(ui, iw, "按键防抖延迟(ms)", "按下去抖 / 抬起去抖");
-        ui.add_space(2.0);
-        para(
-            ui,
-            "按下去抖过滤触点抖动造成的连击；抬起去抖决定松手后多久判定为真的抬起。两项都在同一页，改完一起写入。",
-            f_tiny(),
-            FAINT,
-            iw,
-        );
-        ui.add_space(12.0);
-        let tabs = ["按下去抖延迟", "抬起去抖延迟"];
-        let mut tab = app.debounce_tab.min(1);
-        if segmented(ui, "debtab", &tabs, &mut tab, 300.0) {
-            app.debounce_tab = tab;
-        }
-        ui.add_space(12.0);
-
-        let mut v = if tab == 0 {
-            app.edit.debounce_raw as f32
-        } else {
-            app.edit.lift_delay_raw as f32
-        };
-        let ticks: Vec<f32> = (0..=32).map(|i| i as f32).collect();
-        band_slider(ui, "debval", &mut v, 0.0, 32.0, 1.0, &ticks, iw, false);
-        if tab == 0 {
-            if v as u8 != app.edit.debounce_raw {
-                app.edit.debounce_raw = v as u8;
-                app.mark_dirty();
-            }
-        } else if v as u8 != app.edit.lift_delay_raw {
-            app.edit.lift_delay_raw = v as u8;
-            app.mark_dirty();
-        }
-
-        ui.add_space(4.0);
-        if tab == 0 {
-            if app.edit.debounce_raw <= 2 {
-                tinted(ui, "低防抖会带来自动触发（双击）风险", BAD);
-            } else {
-                tinted(ui, "官方默认 4 ms，越接近 0 越跟手", FAINT);
-            }
-        } else if app.edit.lift_delay_raw <= 1 {
-            tinted(ui, "抬起判定过快，甩枪时容易出现断点", WARN);
-        } else {
-            tinted(ui, "官方默认 2 ms，越大越稳但抬手判定更迟", FAINT);
-        }
-
-        ui.add_space(6.0);
-        note(
-            ui,
-            iw,
-            "按键防抖与抬起延迟都存在板载配置里，和回报率、扫描率一起写入，改动即时生效。",
-        );
     });
     ui.add_space(GAP);
 

@@ -16,6 +16,8 @@ use eframe::egui;
 use crate::app::APP_VERSION;
 
 pub const API_LATEST: &str = "https://api.github.com/repos/nircikt/vt3s-hub/releases/latest";
+/// 发布页的「latest」永远 302 到最新 tag：不消耗 API 配额，接口被限流时用它兜底。
+pub const REPO_RELEASES_LATEST: &str = "https://github.com/nircikt/vt3s-hub/releases/latest";
 
 #[derive(Clone, Debug)]
 pub struct Release {
@@ -288,8 +290,66 @@ fn version_parts(v: &str) -> Vec<u64> {
 }
 
 pub fn check_now() -> Result<Release, String> {
-    let body = http_get(API_LATEST)?;
-    parse_release(&body)
+    let api_err = match http_get(API_LATEST).and_then(|body| parse_release(&body)) {
+        Ok(release) => return Ok(release),
+        Err(err) => err,
+    };
+    // 403 限流 / 接口被墙时改走发布页跳转，仍然能判断「是不是最新版本」
+    match latest_via_redirect() {
+        Ok(release) => Ok(release),
+        Err(retry_err) => Err(format!("{api_err}；{retry_err}")),
+    }
+}
+
+/// 只读发布页的 302 目标，解析出最新 tag 与安装包地址。
+fn latest_via_redirect() -> Result<Release, String> {
+    let mut cmd = Command::new(curl_path());
+    cmd.args([
+        "-sS",
+        "-L",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "20",
+        "-o",
+        "NUL",
+        "-w",
+        "%{url_effective}",
+    ]);
+    if let Some(proxy) = proxy_spec() {
+        cmd.arg("--proxy").arg(proxy);
+    }
+    cmd.arg(REPO_RELEASES_LATEST);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    no_window(&mut cmd);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("发布页兜底失败：{e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("发布页兜底失败：{}", err.trim()));
+    }
+    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let tag = url
+        .rsplit_once("/tag/")
+        .map(|(_, t)| t.trim_end_matches('/').to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| format!("发布页没有跳到 tag：{}", url))?;
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    if version.is_empty() || !version.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(format!("发布页 tag 异常：{tag}"));
+    }
+    let asset = format!("VT3S-HUB-{version}-Setup.exe");
+    Ok(Release {
+        version: version.clone(),
+        tag,
+        url: format!(
+            "https://github.com/nircikt/vt3s-hub/releases/download/v{version}/{asset}"
+        ),
+        size: 0,
+        digest: None,
+        notes: String::new(),
+    })
 }
 
 fn parse_release(body: &str) -> Result<Release, String> {
@@ -342,7 +402,7 @@ fn parse_release(body: &str) -> Result<Release, String> {
 fn http_get(url: &str) -> Result<String, String> {
     let mut cmd = Command::new(curl_path());
     cmd.args([
-        "-fsSL",
+        "-sSL",
         "--connect-timeout",
         "15",
         "--max-time",
@@ -351,6 +411,8 @@ fn http_get(url: &str) -> Result<String, String> {
         "VT3S-HUB-Updater",
         "-H",
         "Accept: application/vnd.github+json",
+        "-w",
+        "\n%{http_code}",
     ]);
     if let Some(proxy) = proxy_spec() {
         cmd.arg("--proxy").arg(proxy);
@@ -361,11 +423,31 @@ fn http_get(url: &str) -> Result<String, String> {
     let out = cmd
         .output()
         .map_err(|e| format!("调用 curl 失败：{e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("检查更新失败：{}", err.trim()));
+    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    let (body, code) = match raw.rsplit_once('\n') {
+        Some((body, code)) => (body.to_string(), code.trim().parse::<u16>().unwrap_or(0)),
+        None => (raw.clone(), 0),
+    };
+    if code == 200 {
+        return Ok(body);
     }
-    String::from_utf8(out.stdout).map_err(|e| format!("响应不是 UTF-8：{e}"))
+    if code == 0 {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "检查更新失败：连不上 GitHub（{}）",
+            if err.trim().is_empty() {
+                "网络不可达"
+            } else {
+                err.trim()
+            }
+        ));
+    }
+    if code == 403 || code == 429 {
+        return Err(format!(
+            "检查更新失败：GitHub 接口限流（HTTP {code}），改用发布页核对"
+        ));
+    }
+    Err(format!("检查更新失败：GitHub 返回 HTTP {code}"))
 }
 
 fn download_blocking(

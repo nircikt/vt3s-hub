@@ -1,6 +1,6 @@
 [package]
 name = "vt3s-hub"
-version = "1.0.16"
+version = "1.0.17"
 edition = "2021"
 authors = ["nircikt"]
 description = "Rapoo VT3S (24AE:1411) configuration hub - Rust + egui, single exe, no kernel driver, no injection"

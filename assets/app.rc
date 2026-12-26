@@ -12,11 +12,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "nircikt\0"
       VALUE "FileDescription", "VT3S HUB\0"
-      VALUE "FileVersion", "1.0.16\0"
+      VALUE "FileVersion", "1.0.17\0"
       VALUE "InternalName", "vt3s-hub\0"
       VALUE "OriginalFilename", "vt3s-hub.exe\0"
       VALUE "ProductName", "VT3S HUB\0"
-      VALUE "ProductVersion", "1.0.16\0"
+      VALUE "ProductVersion", "1.0.17\0"
     END
   END
   BLOCK "VarFileInfo"

@@ -88,7 +88,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         let status = match st.phase {
             Phase::Idle => "启动后自动检查 · 每 6 小时复查一次".to_string(),
             Phase::Checking => "正在检查更新…".to_string(),
-            Phase::UpToDate => format!("已是最新版本 v{APP_VERSION}"),
+            Phase::UpToDate => format!("当前已是最新版本 v{APP_VERSION} · 无需更新"),
             Phase::Available => format!(
                 "发现新版本 v{} · 可一键下载并覆盖安装",
                 st.release.as_ref().map(|r| r.version.as_str()).unwrap_or("?")
@@ -101,7 +101,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             ),
             Phase::Ready => "安装包已下载完成".to_string(),
             Phase::Installing => "正在安装更新…".to_string(),
-            Phase::Failed => format!("更新失败：{}", st.message),
+            Phase::Failed => st.message.clone(),
         };
         para(ui, &status, f_small(), MUTED, iw);
         ui.add_space(10.0);
@@ -109,7 +109,8 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
             if button(ui, "about_check_update", "检查更新", Btn::Ghost, 108.0).clicked() {
                 app.updater.check_async(ui.ctx().clone());
             }
-            if matches!(st.phase, Phase::Available | Phase::Failed) {
+            // 只有真的拿到了新版本（含安装包地址）才给下载入口；检查失败时不显示死按钮
+            if st.phase == Phase::Available && st.release.is_some() {
                 if button(ui, "about_update_now", "下载并安装", Btn::Primary, 118.0).clicked() {
                     app.updater.download_async(ui.ctx().clone(), true);
                 }

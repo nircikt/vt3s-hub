@@ -1,9 +1,9 @@
 use crate::app::App;
-use crate::model::{preset_precision, polling_to_hz, PRESETS};
+use crate::model::{preset_precision, polling_to_hz, MAX_DPI, MIN_DPI, PRESETS};
 use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
-use eframe::egui::{self, Align, Layout, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{self, Align, FontId, Id, Layout, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     let connected = app.snap.is_some();
@@ -143,8 +143,26 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 kv(ui, iw, "固件版本", &dash(&fw));
                 kv(ui, iw, "当前配置组", &format!("第 {} 组", group));
                 rule(ui, iw);
-                kv(ui, iw, "当前 DPI", &format!("{} / {}", dpi_x, dpi_y));
-                kv(ui, iw, "回报率", &format!("{} Hz", polling));
+                kv(
+                    ui,
+                    iw,
+                    "当前 DPI",
+                    &if dpi_x > 0 {
+                        format!("{} / {}", dpi_x, dpi_y)
+                    } else {
+                        "—".to_string()
+                    },
+                );
+                kv(
+                    ui,
+                    iw,
+                    "回报率",
+                    &if polling > 0 {
+                        format!("{} Hz", polling)
+                    } else {
+                        "—".to_string()
+                    },
+                );
                 kv(ui, iw, "按键扫描率", &format!("{} Hz", scan_hz));
                 rule(ui, iw);
                 kv(
@@ -158,20 +176,155 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     );
     ui.add_space(GAP);
 
-    // ---------- 第二行：三张状态卡
-    let h2h = 118.0;
+    // ---------- 第二行：三张状态卡（点数字就地改值，改完自动写板载）
+    let h2h = 136.0;
     let values = [
-        ("当前档位 DPI", format!("{}", dpi_x), "counts / inch"),
-        ("回报率", format!("{}", polling), "Hz · 轮询"),
+        (
+            "当前档位 DPI",
+            if dpi_x > 0 {
+                format!("{}", dpi_x)
+            } else {
+                "—".to_string()
+            },
+            "counts / inch",
+        ),
+        (
+            "回报率",
+            if polling > 0 {
+                format!("{}", polling)
+            } else {
+                "—".to_string()
+            },
+            "Hz · 轮询",
+        ),
         ("按键扫描率", format!("{}", scan_hz), "Hz · 实验项"),
     ];
     cols3(ui, w, GAP, h2h, |i, ui, cw| {
-        card(ui, Vec2::new(cw, h2h), |ui| {
-            let iw = inner(cw);
-            let (label, value, unit) = &values[i];
-            stat(ui, label, value, unit);
-            let _ = iw;
+        let iw = inner(cw);
+        let editing = app.ov_edit == Some(i);
+        let (label, value, unit) = &values[i];
+        let mut close = false;
+        let rect = card(ui, Vec2::new(cw, h2h), |ui| {
+            if !editing {
+                stat_row(ui, iw, label, value, unit, Some("点数字修改"));
+                return;
+            }
+            // 编辑态：点卡片空白处收起（先注册，后面的 −/+ 优先级更高）
+            let bg = ui.interact(ui.max_rect(), Id::new(("ov_bg", i)), Sense::click());
+            if bg.clicked() {
+                close = true;
+            }
+            label_line(ui, iw, label, "点空白收起");
+            ui.add_space(8.0);
+            match i {
+                0 => {
+                    // DPI：改的是当前档位，X/Y 一起改
+                    let idx = app
+                        .edit
+                        .active_index
+                        .min(app.edit.slots.len().saturating_sub(1));
+                    let cur = app.edit.slots.get(idx).map(|s| s.x).unwrap_or(800);
+                    let (dec, inc) = big_stepper(
+                        ui,
+                        ("ov_dpi", i),
+                        iw,
+                        &format!("{}", cur),
+                        cur > MIN_DPI,
+                        cur < MAX_DPI,
+                    );
+                    let mut v = cur;
+                    if dec {
+                        v = v.saturating_sub(50).max(MIN_DPI);
+                    }
+                    if inc {
+                        v = v.saturating_add(50).min(MAX_DPI);
+                    }
+                    if (dec || inc) && v != cur {
+                        if let Some(slot) = app.edit.slots.get_mut(idx) {
+                            slot.x = v;
+                            slot.y = v;
+                        }
+                        app.dpi_sel = app.edit.active_index;
+                        app.mark_dirty();
+                    }
+                    ui.add_space(6.0);
+                    para(
+                        ui,
+                        "− / + 每次 50 DPI，改完自动写入板载。",
+                        f_tiny(),
+                        FAINT,
+                        iw,
+                    );
+                }
+                1 => {
+                    let sel = poll_index(app.edit.polling_hz);
+                    let (dec, inc) = big_stepper(
+                        ui,
+                        ("ov_poll", i),
+                        iw,
+                        &format!("{}", POLL_HZ[sel]),
+                        sel > 0,
+                        sel + 1 < POLL_HZ.len(),
+                    );
+                    let next = if dec {
+                        Some(sel - 1)
+                    } else if inc {
+                        Some(sel + 1)
+                    } else {
+                        None
+                    };
+                    if let Some(n) = next {
+                        app.edit.polling_hz = POLL_HZ[n];
+                        app.mark_dirty();
+                    }
+                    ui.add_space(6.0);
+                    para(
+                        ui,
+                        "1000 / 2000 / 4000 / 8000 之间切，自动写入。",
+                        f_tiny(),
+                        FAINT,
+                        iw,
+                    );
+                }
+                _ => {
+                    let sel = poll_index(app.edit.key_scan_hz);
+                    let (dec, inc) = big_stepper(
+                        ui,
+                        ("ov_scan", i),
+                        iw,
+                        &format!("{}", POLL_HZ[sel]),
+                        sel > 0,
+                        sel + 1 < POLL_HZ.len(),
+                    );
+                    let next = if dec {
+                        Some(sel - 1)
+                    } else if inc {
+                        Some(sel + 1)
+                    } else {
+                        None
+                    };
+                    if let Some(n) = next {
+                        app.edit.key_scan_hz = POLL_HZ[n];
+                        app.mark_dirty();
+                    }
+                    ui.add_space(6.0);
+                    para(
+                        ui,
+                        "官方界面没暴露，固件真吃这个字节；自动写入。",
+                        f_tiny(),
+                        FAINT,
+                        iw,
+                    );
+                }
+            }
         });
+        if editing {
+            if close || ui.input(|k| k.key_pressed(egui::Key::Escape)) {
+                app.ov_edit = None;
+            }
+        } else if card_hit(ui, rect, ("ov_open", i)).clicked() {
+            app.ov_edit = Some(i);
+        }
     });
     ui.add_space(GAP);
 
@@ -183,7 +336,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         ui.add_space(2.0);
         para(
             ui,
-            "点一下把整组参数灌进编辑区，再点顶栏「应用到鼠标」写入。写入前会逐项与当前板载值比对，只写差异。",
+            "点一下把整组参数灌进编辑区，随即自动写入板载。写入前会逐项与当前板载值比对，只写差异。",
             f_tiny(),
             FAINT,
             iw,
@@ -229,12 +382,126 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 app.mark_dirty();
                 let name = preset.name.to_string();
                 let now = ui.input(|i| i.time);
-                app.toast(format!("已载入「{}」预设，点顶栏应用到鼠标", name), now);
+                app.toast(format!("已载入「{}」预设并写入板载", name), now);
             }
         }
     });
 
     let _ = preset_precision;
+}
+
+const POLL_HZ: [u16; 4] = [1000, 2000, 4000, 8000];
+
+fn poll_index(hz: u16) -> usize {
+    POLL_HZ.iter().position(|v| *v == hz).unwrap_or(0)
+}
+
+/// 标签行：左边小字标题，右边可选的操作提示。
+fn label_line(ui: &mut Ui, iw: f32, label: &str, hint: &str) {
+    let g = ui.painter().layout(label.to_owned(), f_tiny(), FAINT, f32::INFINITY);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(iw, g.size().y), Sense::hover());
+    ui.painter().galley(r.min, g, FAINT);
+    if !hint.is_empty() {
+        let hg = ui.painter().layout(hint.to_owned(), f_tiny(), MUTED, f32::INFINITY);
+        if hg.size().x + 10.0 < iw {
+            ui.painter()
+                .galley(Pos2::new(r.max.x - hg.size().x, r.min.y), hg, MUTED);
+        }
+    }
+}
+
+/// 与三卡原样式一致的大数字块，右上角带「点数字修改」提示。
+fn stat_row(ui: &mut Ui, iw: f32, label: &str, value: &str, unit: &str, hint: Option<&str>) {
+    label_line(ui, iw, label, hint.unwrap_or(""));
+    ui.add_space(6.0);
+    let vg = ui
+        .painter()
+        .layout(value.to_owned(), FontId::proportional(24.0), TEXT, f32::INFINITY);
+    let (vr, _) = ui.allocate_exact_size(vg.size(), Sense::hover());
+    ui.painter().galley(vr.min, vg, TEXT);
+    if !unit.is_empty() {
+        let ug = ui
+            .painter()
+            .layout(unit.to_owned(), f_tiny(), FAINT, f32::INFINITY);
+        let (ur, _) = ui.allocate_exact_size(ug.size(), Sense::hover());
+        ui.painter().galley(ur.min, ug, FAINT);
+    }
+}
+
+/// 编辑态的大号数字步进条：−  数值  ＋
+fn big_stepper(
+    ui: &mut Ui,
+    id: (&str, usize),
+    iw: f32,
+    text: &str,
+    can_dec: bool,
+    can_inc: bool,
+) -> (bool, bool) {
+    let h = 42.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(iw, h), Sense::hover());
+    {
+        let p = ui.painter();
+        p.rect_filled(rect, round(999.0), PANEL_RAISED);
+        p.rect_stroke(
+            rect,
+            round(999.0),
+            Stroke::new(1.0_f32, BORDER_SOFT),
+        );
+        let g = p.layout(
+            text.to_owned(),
+            FontId::proportional(21.0),
+            TEXT,
+            (iw - 84.0).max(40.0),
+        );
+        p.galley(
+            Pos2::new(
+                rect.center().x - g.size().x * 0.5,
+                rect.center().y - g.size().y * 0.5,
+            ),
+            g,
+            TEXT,
+        );
+    }
+    let dec = step_button(
+        ui,
+        Id::new((id, "d")),
+        Pos2::new(rect.min.x + 21.0, rect.center().y),
+        "−",
+        can_dec,
+    );
+    let inc = step_button(
+        ui,
+        Id::new((id, "i")),
+        Pos2::new(rect.max.x - 21.0, rect.center().y),
+        "+",
+        can_inc,
+    );
+    (dec.clicked(), inc.clicked())
+}
+
+fn step_button(ui: &mut Ui, id: Id, center: Pos2, label: &str, enabled: bool) -> egui::Response {
+    let r = Rect::from_center_size(center, Vec2::splat(30.0));
+    let resp = ui.interact(r, id, Sense::click());
+    let hot = enabled && resp.hovered();
+    if hot {
+        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+    }
+    {
+        let p = ui.painter();
+        p.circle_filled(center, 15.0, if hot { ACCENT_SOFT } else { PANEL });
+        p.circle_stroke(center, 15.0, Stroke::new(1.0_f32, BORDER));
+        let fg = if enabled { TEXT } else { FAINT };
+        let g = p.layout(label.to_owned(), FontId::proportional(17.0), fg, f32::INFINITY);
+        p.galley(
+            Pos2::new(
+                center.x - g.size().x * 0.5,
+                center.y - g.size().y * 0.5,
+            ),
+            g,
+            fg,
+        );
+    }
+    resp
 }
 
 

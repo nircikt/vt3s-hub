@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.16";
+pub const APP_VERSION: &str = "1.0.17";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -83,6 +83,8 @@ pub struct App {
     pub offset_enabled: bool,
     pub dpi_sel: usize,
     pub dpi_independent: bool,
+    /// 概览页三张数字卡：正在就地改值的那一张（点击数字进入，点空白/Esc 收起）
+    pub ov_edit: Option<usize>,
     pub remap_key: usize,
     pub remap_mode: usize,
     pub remap_tab: usize,
@@ -149,6 +151,13 @@ impl App {
             .and_then(|i| args.get(i + 1))
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(0);
+        // 截图自检用：--ovedit N 让概览第 N 张数字卡直接进入改值态
+        let ov_edit = args
+            .iter()
+            .position(|a| a == "--ovedit")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| *n < 3);
 
         let live_seed = link.live();
         App {
@@ -168,6 +177,7 @@ impl App {
             offset_enabled: true,
             dpi_sel: 0,
             dpi_independent: false,
+            ov_edit,
             remap_key: 0,
             remap_mode: 0,
             remap_tab: rtab.min(2),
