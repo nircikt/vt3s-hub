@@ -1055,6 +1055,31 @@ pub fn spawn_status_reader(
                     }
                 }
             };
+            // 只读 Feature 0x08 查询：不写解锁帧，不会打断 0x07 广播。
+            // 设备若把状态放在 GET_REPORT 应答里，首帧电量可以做到 0 秒上屏。
+            if let Some(rep) = feature_probe(&ctrl_path, 0x08) {
+                let hex: String = rep[..20]
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                slog(format!("feat08 {hex}"));
+                if rep[0] == REPORT_ID_STATUS {
+                    if let Some(st) = parse_status(&rep[..]) {
+                        if st.battery >= 0 {
+                            if let Ok(mut guard) = out.lock() {
+                                guard.battery = st.battery;
+                                guard.charging = st.charging;
+                                if st.connection != "未知链路" {
+                                    guard.connection = st.connection.clone();
+                                }
+                            }
+                            crate::link::save_cached_status(st.battery, st.charging, &st.connection);
+                            repaint();
+                        }
+                    }
+                }
+            }
             // 状态端点打开失败或句柄失效时重连；1.2s 短超时 CancelIoEx 会把约 3 秒
             // 一帧的 0x07 状态包全丢掉，所以让同一个 IRP 长期挂着，每 300ms 检查退出标志。
             // 顺序很关键：必须先把读 IRP 挂上去再发唤醒帧，否则设备立即回的那一包没人接，
@@ -1104,9 +1129,12 @@ pub fn spawn_status_reader(
                                 break;
                             }
                             waited += 1;
-                            if waited % 10 == 0 {
-                                let (o, w) = wake_ctrl(&ctrl_path);
-                                slog(format!("idle wake open={o} written={w}"));
+                            // 关键：状态链路绝不主动写解锁帧。实测每写一次 06 A5 A3，
+                            // 设备就把 0x07 广播往后拖甚至彻底停掉（1.4s → 5.6s → 12.8s），
+                            // 界面就卡在「读取中」。10 秒收不到包只重开句柄，不发任何帧。
+                            if waited >= 33 {
+                                slog("stale reopen".to_string());
+                                break;
                             }
                         }
                     }
@@ -1118,39 +1146,42 @@ pub fn spawn_status_reader(
                             t0.elapsed().as_millis()
                         ));
                         if let Some(st) = parse_status(&buf[..read as usize]) {
-                            let bat = st.battery;
-                            let chg = st.charging;
-                            let conn = st.connection.clone();
-                            let changed = {
-                                let guard = out.lock().ok();
-                                guard
-                                    .map(|g| {
-                                        g.battery != st.battery
-                                            || g.charging != st.charging
-                                            || g.connection != st.connection
-                                    })
-                                    .unwrap_or(true)
-                            };
+                            // 只覆盖这一包里有效的字段：偶发的短包/查询应答会把电量
+                            // 解析成无效值，整包覆盖会让界面从 100% 掉回「读取中」。
+                            let mut changed = false;
+                            let mut saved: Option<(i32, bool, String)> = None;
                             if let Ok(mut guard) = out.lock() {
-                                let slot = guard.dpi_slot;
-                                let x = guard.dpi_x;
-                                let y = guard.dpi_y;
-                                *guard = st;
-                                if guard.dpi_slot < 0 {
-                                    guard.dpi_slot = slot;
+                                if st.battery >= 0 {
+                                    if guard.battery != st.battery || guard.charging != st.charging {
+                                        changed = true;
+                                    }
+                                    guard.battery = st.battery;
+                                    guard.charging = st.charging;
+                                    saved = Some((guard.battery, guard.charging, guard.connection.clone()));
                                 }
-                                if guard.dpi_x == 0 {
-                                    guard.dpi_x = x;
+                                if st.connection != "未知链路" && guard.connection != st.connection {
+                                    guard.connection = st.connection.clone();
+                                    changed = true;
+                                    if let Some((b, c, _)) = saved.take() {
+                                        saved = Some((b, c, guard.connection.clone()));
+                                    }
                                 }
-                                if guard.dpi_y == 0 {
-                                    guard.dpi_y = y;
+                                if st.dpi_slot > 0 && guard.dpi_slot != st.dpi_slot {
+                                    guard.dpi_slot = st.dpi_slot;
+                                    changed = true;
+                                }
+                                if st.dpi_x > 0 {
+                                    guard.dpi_x = st.dpi_x;
+                                }
+                                if st.dpi_y > 0 {
+                                    guard.dpi_y = st.dpi_y;
+                                }
+                                if changed {
+                                    repaint();
                                 }
                             }
-                            if changed {
-                                if bat >= 0 {
-                                    crate::link::save_cached_status(bat, chg, &conn);
-                                }
-                                repaint();
+                            if let Some((b, c, conn)) = saved {
+                                crate::link::save_cached_status(b, c, &conn);
                             }
                         }
                     }
@@ -1206,6 +1237,26 @@ fn wake_ctrl(path: &Option<Vec<u16>>) -> (bool, u32) {
             CloseHandle(ch);
         }
         (true, written)
+    }
+}
+
+/// 只读一次 Feature 报告，不写任何控制帧。
+fn feature_probe(path: &Option<Vec<u16>>, report_id: u8) -> Option<[u8; REPORT_BYTES]> {
+    let path = path.as_ref()?;
+    unsafe {
+        let ch = open_device(path, GENERIC_READ | GENERIC_WRITE, 0);
+        if ch == INVALID_HANDLE {
+            return None;
+        }
+        let mut buf = [0u8; REPORT_BYTES];
+        buf[0] = report_id;
+        let ok = HidD_GetFeature(ch, buf.as_mut_ptr(), REPORT_BYTES as u32);
+        CloseHandle(ch);
+        if ok == 0 {
+            None
+        } else {
+            Some(buf)
+        }
     }
 }
 

@@ -18,6 +18,18 @@ pub fn cache_path() -> Option<std::path::PathBuf> {
 }
 
 pub fn load_cached_status() -> Option<(i32, bool, String)> {
+    // 上次退出时可能正好在重写缓存（截断→写入），读一次拿到空文件就重试，
+    // 避免启动瞬间把「读取中」带上屏。
+    for _ in 0..3 {
+        if let Some(v) = read_cached_once() {
+            return Some(v);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    None
+}
+
+fn read_cached_once() -> Option<(i32, bool, String)> {
     let text = std::fs::read_to_string(cache_path()?).ok()?;
     let mut battery = -1i32;
     let mut charging = false;
@@ -46,13 +58,15 @@ pub fn save_cached_status(battery: i32, charging: bool, connection: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(
-        path,
-        format!(
-            "battery={battery}\ncharging={}\nconnection={connection}\n",
-            if charging { 1 } else { 0 }
-        ),
+    // 原子替换：先写 .tmp 再 rename，别的进程不会读到半截文件。
+    let tmp = path.with_extension("tmp");
+    let body = format!(
+        "battery={battery}\ncharging={}\nconnection={connection}\n",
+        if charging { 1 } else { 0 }
     );
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 pub enum Job {

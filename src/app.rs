@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.12";
+pub const APP_VERSION: &str = "1.0.13";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -141,12 +141,13 @@ impl App {
             .and_then(|n| Page::ALL.get(n).copied())
             .unwrap_or(Page::Overview);
 
+        let live_seed = link.live();
         App {
             page,
             link,
             edit: Settings::default(),
             snap: None,
-            live: DeviceStatus::default(),
+            live: live_seed,
             dirty: false,
             epoch_seen: 0,
             loaded_epoch: 0,
