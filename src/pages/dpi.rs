@@ -178,6 +178,10 @@ fn sel_index(app: &App) -> usize {
 
 /// 右卡：色带滑杆（官方 A HUB 同款交互）
 fn edit_card(app: &mut App, ui: &mut Ui, cw: f32, sel: usize, indep: bool) {
+    if app.edit.slots.is_empty() {
+        return;
+    }
+    let sel = sel.min(app.edit.slots.len() - 1);
     card_auto(ui, cw, |ui| {
         let iw = inner(cw);
 
@@ -278,6 +282,10 @@ fn axis_row(
     iw: f32,
     indep: bool,
 ) {
+    if app.edit.slots.is_empty() {
+        return;
+    }
+    let sel = sel.min(app.edit.slots.len() - 1);
     let cur = if is_x {
         app.edit.slots[sel].x
     } else {

@@ -9,6 +9,52 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 
+/// 上次读到的电量缓存：开机/刚启动时状态广播要等 1~3 秒才来，
+/// 先用缓存把界面填上，首包到达后立即覆盖，避免一打开就是「电量 —」。
+pub fn cache_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|p| p.join("VT3S HUB").join("last-status.txt"))
+}
+
+pub fn load_cached_status() -> Option<(i32, bool, String)> {
+    let text = std::fs::read_to_string(cache_path()?).ok()?;
+    let mut battery = -1i32;
+    let mut charging = false;
+    let mut connection = String::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("battery=") {
+            battery = v.trim().parse().ok()?;
+        } else if let Some(v) = line.strip_prefix("charging=") {
+            charging = v.trim() == "1";
+        } else if let Some(v) = line.strip_prefix("connection=") {
+            connection = v.trim().to_string();
+        }
+    }
+    if (0..=100).contains(&battery) {
+        Some((battery, charging, connection))
+    } else {
+        None
+    }
+}
+
+pub fn save_cached_status(battery: i32, charging: bool, connection: &str) {
+    if !(0..=100).contains(&battery) {
+        return;
+    }
+    let Some(path) = cache_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(
+        path,
+        format!(
+            "battery={battery}\ncharging={}\nconnection={connection}\n",
+            if charging { 1 } else { 0 }
+        ),
+    );
+}
+
 pub enum Job {
     Connect,
     Refresh,
@@ -62,7 +108,15 @@ impl DevLink {
     pub fn new(ctx: egui::Context) -> DevLink {
         let (tx, rx) = channel::<Job>();
         let state = Arc::new(Mutex::new(LinkState::default()));
-        let status = Arc::new(Mutex::new(DeviceStatus::default()));
+        let mut seed = DeviceStatus::default();
+        if let Some((battery, charging, connection)) = load_cached_status() {
+            seed.battery = battery;
+            seed.charging = charging;
+            if !connection.is_empty() {
+                seed.connection = connection;
+            }
+        }
+        let status = Arc::new(Mutex::new(seed));
         let busy = Arc::new(AtomicBool::new(false));
 
         let st = state.clone();
@@ -134,6 +188,17 @@ fn worker(
                 match Hid::open() {
                     Ok(dev) => {
                         let pid = dev.pid;
+                        // 先标记已连接，界面立刻从「未连接」切到设备状态，再补电量
+                        if let Ok(mut s) = state.lock() {
+                            s.connected = true;
+                            s.pid = pid;
+                            s.error = None;
+                            s.epoch += 1;
+                            s.push(format!("已连接 PID {:04X}（VID 24AE）", pid));
+                        }
+                        ctx.request_repaint();
+                        // 连续下发解锁帧会让设备停止广播 0x07，所以连接阶段不写控制端点：
+                        // 状态线程只挂 IRP 等设备的下一个广播（约 1~2 秒），首屏电量用上次缓存顶上。
                         if let Some(path) = dev.status_path.clone() {
                             let flag = Arc::new(AtomicBool::new(true));
                             let flag2 = flag.clone();
@@ -143,13 +208,6 @@ fn worker(
                             status_alive = Some(flag);
                         }
                         bridge = Some(dev);
-                        if let Ok(mut s) = state.lock() {
-                            s.connected = true;
-                            s.pid = pid;
-                            s.error = None;
-                            s.epoch += 1;
-                            s.push(format!("已连接 PID {:04X}（VID 24AE）", pid));
-                        }
                         refresh(&bridge, &state, &status);
                     }
                     Err(e) => {

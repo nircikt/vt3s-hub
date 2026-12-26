@@ -61,7 +61,10 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let (charge_text, charge_tone) = if live.battery < 0 {
-                        ("电量未知", Tone::Neutral)
+                        (
+                            if connected { "读取电量中" } else { "电量未知" },
+                            Tone::Neutral,
+                        )
                     } else if live.charging {
                         ("充电中", Tone::Accent)
                     } else {
@@ -95,7 +98,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                         150.0,
                         frac,
                         &if live.battery < 0 {
-                            "—".to_string()
+                            if connected { "读取中".to_string() } else { "—".to_string() }
                         } else {
                             format!("{}%", live.battery)
                         },
@@ -219,3 +222,5 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
 
     let _ = preset_precision;
 }
+
+

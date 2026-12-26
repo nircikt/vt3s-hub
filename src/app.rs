@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.11";
+pub const APP_VERSION: &str = "1.0.12";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -371,10 +371,15 @@ impl eframe::App for App {
                 ui.painter()
                     .circle_filled(Pos2::new(footer.min.x + 14.0, footer.min.y + 20.0), 4.0, dot_color);
                 let state_text = if connected {
+                    let bat = if self.live.battery < 0 {
+                        "电量读取中".to_string()
+                    } else {
+                        battery_text(&self.live)
+                    };
                     format!(
                         "已连接 · {:04X} · {}",
                         self.link.state.lock().map(|s| s.pid).unwrap_or(0),
-                        battery_text(&self.live)
+                        bat
                     )
                 } else {
                     "未检测到设备".to_string()
@@ -710,5 +715,6 @@ fn battery_text(st: &DeviceStatus) -> String {
         format!("{}%", st.battery)
     }
 }
+
 
 

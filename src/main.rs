@@ -10,6 +10,7 @@ mod link;
 mod model;
 mod offset;
 mod pages;
+mod single;
 mod sys;
 mod theme;
 #[cfg(windows)]
@@ -148,6 +149,11 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
         say("installer started".to_string());
+        return Ok(());
+    }
+    // 单实例：HID 状态端点只喂一个读取者，开第二个窗口会永远读不到电量。
+    // --shot 是自检截图，允许在已有实例运行时单独跑。
+    if !args.iter().any(|a| a == "--shot") && !single::acquire() {
         return Ok(());
     }
     let options = eframe::NativeOptions {

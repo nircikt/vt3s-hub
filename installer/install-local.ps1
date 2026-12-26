@@ -16,7 +16,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $AppName = 'VT3S HUB'
-$AppVersion = '1.0.11'
+$AppVersion = '1.0.12'
 
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("[$AppName] $Message")

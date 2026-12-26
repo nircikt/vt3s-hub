@@ -32,7 +32,6 @@ const DIGCF_PRESENT: u32 = 0x0000_0002;
 const DIGCF_DEVICEINTERFACE: u32 = 0x0000_0010;
 const ERROR_IO_PENDING: u32 = 997;
 const WAIT_OBJECT_0: u32 = 0;
-const WAIT_TIMEOUT: u32 = 258;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -122,7 +121,6 @@ extern "system" {
     fn GetOverlappedResult(h: Handle, ov: *const Overlapped, transferred: *mut u32, wait: i32) -> i32;
     fn CancelIoEx(h: Handle, ov: *const Overlapped) -> i32;
     fn CreateEventW(sa: *const c_void, manual: i32, initial: i32, name: *const u16) -> Handle;
-    fn SetEvent(h: Handle) -> i32;
     fn ResetEvent(h: Handle) -> i32;
     fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
     fn Sleep(ms: u32);
@@ -200,9 +198,16 @@ struct Iface {
 }
 
 fn open_device(path: &[u16], access: u32, flags: u32) -> Handle {
+    // 设备路径必须自带结尾 NUL：枚举出来的 path 都不含 NUL，
+    // 直接把 as_ptr() 交给 CreateFileW 会读到堆里的垃圾字节，导致状态端点打开失败。
+    let mut buf: Vec<u16> = Vec::with_capacity(path.len() + 1);
+    buf.extend_from_slice(path);
+    if buf.last() != Some(&0) {
+        buf.push(0);
+    }
     unsafe {
         CreateFileW(
-            path.as_ptr(),
+            buf.as_ptr(),
             access,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             std::ptr::null(),
@@ -1026,91 +1031,182 @@ pub fn spawn_status_reader(
     alive: Arc<AtomicBool>,
     repaint: impl Fn() + Send + 'static,
 ) {
+    // 休眠唤醒后的鼠标不会主动广播 0x07，留一份控制端点路径用于周期性发解锁帧。
+    let ctrl_path = collect_all()
+        .iter()
+        .find(|i| i.pid == 0x1411 && i.usage_page == 0xFF00 && i.usage == 0x000E)
+        .map(|i| i.path.clone());
     std::thread::spawn(move || {
         unsafe {
-            let mut handle = open_device(&path, GENERIC_READ, FILE_FLAG_OVERLAPPED);
-            if handle == INVALID_HANDLE {
-                handle = open_device(&path, GENERIC_READ | GENERIC_WRITE, FILE_FLAG_OVERLAPPED);
-            }
-            if handle == INVALID_HANDLE {
-                alive.store(false, Ordering::Relaxed);
-                return;
-            }
             let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
             let mut buf = [0u8; 64];
+            let mut ticks = 0u32;
+            let t0 = std::time::Instant::now();
+            let log_path = std::env::var_os("VT3S_HUB_STATUS_LOG");
+            let slog = |line: String| {
+                if let Some(p) = log_path.as_ref() {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(p)
+                    {
+                        let _ = writeln!(f, "{line}");
+                    }
+                }
+            };
+            // 状态端点打开失败或句柄失效时重连；1.2s 短超时 CancelIoEx 会把约 3 秒
+            // 一帧的 0x07 状态包全丢掉，所以让同一个 IRP 长期挂着，每 300ms 检查退出标志。
+            // 顺序很关键：必须先把读 IRP 挂上去再发唤醒帧，否则设备立即回的那一包没人接，
+            // 界面就会停在「电量 —」直到下一个 3 秒广播周期。
             while alive.load(Ordering::Relaxed) {
-                let mut ov = Overlapped {
-                    internal: 0,
-                    internal_high: 0,
-                    offset: 0,
-                    offset_high: 0,
-                    h_event: event,
-                };
-                let mut read = 0u32;
-            ResetEvent(event);
-                let ok = ReadFile(handle, buf.as_mut_ptr(), 64, &mut read, &mut ov);
-                let mut got = ok != 0;
-                if ok == 0 && GetLastError() == ERROR_IO_PENDING {
-                    match WaitForSingleObject(event, 1200) {
-                        WAIT_OBJECT_0 => {
-                            let mut transferred = 0u32;
-                            if GetOverlappedResult(handle, &ov, &mut transferred, 0) != 0 {
-                                read = transferred;
-                                got = true;
-                            }
-                        }
-                        WAIT_TIMEOUT => {
-                            CancelIoEx(handle, &ov);
-                            GetOverlappedResult(handle, &ov, &mut read, 1);
-                            got = false;
-                        }
-                        _ => {}
-                    }
+                let mut handle = open_device(&path, GENERIC_READ, FILE_FLAG_OVERLAPPED);
+                if handle == INVALID_HANDLE {
+                    handle = open_device(&path, GENERIC_READ | GENERIC_WRITE, FILE_FLAG_OVERLAPPED);
                 }
-                if got && read as usize >= 9 && buf[0] == REPORT_ID_STATUS {
-                    if let Some(st) = parse_status(&buf[..read as usize]) {
-                        let changed = {
-                            let guard = out.lock().ok();
-                            guard
-                                .map(|g| {
-                                    g.battery != st.battery
-                                        || g.charging != st.charging
-                                        || g.connection != st.connection
-                                })
-                                .unwrap_or(true)
-                        };
-                        if let Ok(mut guard) = out.lock() {
-                            let slot = guard.dpi_slot;
-                            let x = guard.dpi_x;
-                            let y = guard.dpi_y;
-                            *guard = st;
-                            // 保留已从寄存器读到的档位/DPI，防状态包缺失
-                            if guard.dpi_slot < 0 {
-                                guard.dpi_slot = slot;
+                if handle == INVALID_HANDLE {
+                    wake_ctrl(&ctrl_path);
+                    slog("open fail".to_string());
+                    Sleep(400);
+                    continue;
+                }
+                while alive.load(Ordering::Relaxed) {
+                    let mut ov = Overlapped {
+                        internal: 0,
+                        internal_high: 0,
+                        offset: 0,
+                        offset_high: 0,
+                        h_event: event,
+                    };
+                    let mut read = 0u32;
+                    ResetEvent(event);
+                    ticks += 1;
+                    let ok = ReadFile(handle, buf.as_mut_ptr(), 64, &mut read, &mut ov);
+                    let mut got = ok != 0;
+                    if ok == 0 && GetLastError() == ERROR_IO_PENDING {
+                        slog(format!("arm tick={ticks}"));
+                        // IRP 已挂起，现在发解锁帧 + Feature 0x08 查询，冷启动时设备会
+                        // 立刻回一帧 0x07；首包未到之前每 300ms 补一针，到点后每 3 秒一针。
+                        let mut waited = 0u32;
+                        loop {
+                            if !alive.load(Ordering::Relaxed) {
+                                CancelIoEx(handle, &ov);
+                                GetOverlappedResult(handle, &ov, &mut read, 1);
+                                got = false;
+                                break;
                             }
-                            if guard.dpi_x == 0 {
-                                guard.dpi_x = x;
+                            if WaitForSingleObject(event, 300) == WAIT_OBJECT_0 {
+                                let mut transferred = 0u32;
+                                if GetOverlappedResult(handle, &ov, &mut transferred, 0) != 0 {
+                                    read = transferred;
+                                    got = true;
+                                }
+                                break;
                             }
-                            if guard.dpi_y == 0 {
-                                guard.dpi_y = y;
+                            waited += 1;
+                            if waited % 10 == 0 {
+                                let (o, w) = wake_ctrl(&ctrl_path);
+                                slog(format!("idle wake open={o} written={w}"));
                             }
-                        }
-                        // 只有电量/充电/链路真的变化时才请求重绘，避免约 3 秒一帧状态包让窗口闪屏
-                        if changed {
-                            repaint();
                         }
                     }
-                } else {
-                // 超时后主动 SetEvent，保证下一轮 overlapped 读取能重新挂上；
-                // 不再 Sleep(120)，避免错过约 3 秒一帧的状态广播。
-                SetEvent(event);
+                    if got && read as usize >= 9 && buf[0] == REPORT_ID_STATUS {
+                        slog(format!(
+                            "pkt {} battery={} t={}ms",
+                            read,
+                            if read as usize > 8 { buf[8] } else { 0 },
+                            t0.elapsed().as_millis()
+                        ));
+                        if let Some(st) = parse_status(&buf[..read as usize]) {
+                            let bat = st.battery;
+                            let chg = st.charging;
+                            let conn = st.connection.clone();
+                            let changed = {
+                                let guard = out.lock().ok();
+                                guard
+                                    .map(|g| {
+                                        g.battery != st.battery
+                                            || g.charging != st.charging
+                                            || g.connection != st.connection
+                                    })
+                                    .unwrap_or(true)
+                            };
+                            if let Ok(mut guard) = out.lock() {
+                                let slot = guard.dpi_slot;
+                                let x = guard.dpi_x;
+                                let y = guard.dpi_y;
+                                *guard = st;
+                                if guard.dpi_slot < 0 {
+                                    guard.dpi_slot = slot;
+                                }
+                                if guard.dpi_x == 0 {
+                                    guard.dpi_x = x;
+                                }
+                                if guard.dpi_y == 0 {
+                                    guard.dpi_y = y;
+                                }
+                            }
+                            if changed {
+                                if bat >= 0 {
+                                    crate::link::save_cached_status(bat, chg, &conn);
+                                }
+                                repaint();
+                            }
+                        }
+                    }
                 }
+                CancelIoEx(handle, std::ptr::null());
+                CloseHandle(handle);
             }
-            CancelIoEx(handle, std::ptr::null());
             CloseHandle(event);
-            CloseHandle(handle);
         }
     });
+}
+
+fn wake_ctrl(path: &Option<Vec<u16>>) -> (bool, u32) {
+    let Some(path) = path.as_ref() else { return (false, 0) };
+    unsafe {
+        let ch = open_device(path, GENERIC_READ | GENERIC_WRITE, 0);
+        if ch == INVALID_HANDLE {
+            return (false, 0);
+        }
+        let mut frame = [0u8; REPORT_BYTES];
+        frame[0] = REPORT_ID_CONTROL;
+        frame[1] = FRAME_TAG;
+        frame[2] = CMD_UNLOCK;
+        let mut written = 0u32;
+        WriteFile(
+            ch,
+            frame.as_ptr(),
+            REPORT_BYTES as u32,
+            &mut written,
+            std::ptr::null_mut(),
+        );
+        // 解锁帧只是打开广播；再发一次 Feature 0x08 状态查询，设备会立刻回 0x07，
+        // 这样开机第一帧不用等 3 秒周期。
+        let mut feat = [0u8; REPORT_BYTES];
+        feat[0] = 0x08;
+        HidD_GetFeature(ch, feat.as_mut_ptr(), REPORT_BYTES as u32);
+        // A HUB 同时占用时 CreateFile 可能拿到句柄但 WriteFile 失败，换只写权限再试一次
+        if written != REPORT_BYTES as u32 {
+            CloseHandle(ch);
+            let ch = open_device(path, GENERIC_WRITE, 0);
+            if ch != INVALID_HANDLE {
+                WriteFile(
+                    ch,
+                    frame.as_ptr(),
+                    REPORT_BYTES as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                );
+                HidD_GetFeature(ch, feat.as_mut_ptr(), REPORT_BYTES as u32);
+                CloseHandle(ch);
+            }
+        } else {
+            CloseHandle(ch);
+        }
+        (true, written)
+    }
 }
 
 fn parse_status(data: &[u8]) -> Option<DeviceStatus> {
@@ -1141,3 +1237,5 @@ fn parse_status(data: &[u8]) -> Option<DeviceStatus> {
         charging,
     })
 }
+
+
