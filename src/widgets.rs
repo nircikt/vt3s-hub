@@ -441,6 +441,7 @@ pub fn slider(
     width: f32,
 ) -> SliderOut {
     // 轨道本身只有 8px，但整行 36px 都是可点击/拖拽区域，鼠标不用瞄准细线。
+    let width = if width.is_finite() { width.max(1.0) } else { 1.0 };
     let h = 36.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     let rid = Id::new(id);
@@ -582,6 +583,55 @@ pub fn slider(
     SliderOut {
         response: resp,
         changed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_safe_handles_reversed_and_nan_bounds() {
+        // 线上崩溃现场：min = -14.399994，max = -115.399994（上界小于下界）
+        assert_eq!(clamp_safe(-50.0, -14.399994, -115.399994), -14.399994);
+        assert_eq!(clamp_safe(10.0, 0.0, 300.0), 10.0);
+        assert_eq!(clamp_safe(-5.0, 0.0, 300.0), 0.0);
+        assert_eq!(clamp_safe(500.0, 0.0, 300.0), 300.0);
+        assert!(clamp_safe(f32::NAN, 0.0, 300.0).is_finite());
+        assert!(clamp_safe(1.0, f32::NAN, f32::NAN).is_finite());
+    }
+
+    /// 极窄窗口（首帧/卡片内宽为负）时，band_slider 与 slider 不得 panic。
+    #[test]
+    fn band_slider_survives_negative_width() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 600.0))),
+            ..Default::default()
+        };
+        let mut v = 800.0f32;
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for w in [-101.0f32, -1.0, 0.0, 4.0, f32::NAN] {
+                    let out = band_slider(
+                        ui,
+                        ("band", w.to_bits()),
+                        &mut v,
+                        100.0,
+                        26000.0,
+                        100.0,
+                        &[400.0, 800.0, 1600.0, 3200.0],
+                        w,
+                        true,
+                    );
+                    assert!(!out.changed);
+                }
+                for w in [-101.0f32, 0.0, f32::NAN] {
+                    let _ = slider(ui, ("s", w.to_bits()), &mut v, 0.0, 1.0, 0.01, w);
+                    let _ = angle_dial(ui, Id::new(("a", w.to_bits())), &mut 0, -20, 20, w);
+                }
+            });
+        });
     }
 }
 
@@ -894,6 +944,7 @@ pub fn angle_dial(
     const DIAL_BG: Color32 = Color32::from_rgb(0xf4, 0xf5, 0xf7);
     const HUB: Color32 = Color32::from_rgb(0xe9, 0xee, 0xf7);
 
+    let width = if width.is_finite() { width.max(120.0) } else { 120.0 };
     let scale = (width / 560.0).clamp(0.72, 1.15);
     let r_arc = 148.0 * scale; // 蓝色弧半径
     let ctrl_h = 72.0 * scale;
@@ -1823,6 +1874,18 @@ fn band_value(t: f32, min: f32, max: f32, step: f32, log: bool) -> f32 {
     snapped.clamp(min, max)
 }
 
+/// 安全 clamp：上界小于下界（布局在首帧/极窄窗口里算出负宽度时会出现）或
+/// 输入非有限值时都不 panic，直接贴到下界。
+pub fn clamp_safe(x: f32, lo: f32, hi: f32) -> f32 {
+    if !x.is_finite() || !lo.is_finite() || !hi.is_finite() {
+        return if lo.is_finite() { lo } else { 0.0 };
+    }
+    if hi < lo {
+        return lo;
+    }
+    x.max(lo).min(hi)
+}
+
 /// 官方 A HUB 的 DPI 条：色带 + 把手 + 数值气泡 + 刻度尺。
 pub fn band_slider(
     ui: &mut Ui,
@@ -1835,6 +1898,9 @@ pub fn band_slider(
     width: f32,
     log: bool,
 ) -> SliderOut {
+    // 卡片内容宽可能因为窗口极窄/首帧而算成 0 或负数，这里兜住，
+    // 否则 rect 上下界反向会让下面的 clamp panic（panic=abort → 0xc0000409）。
+    let width = if width.is_finite() { width.max(24.0) } else { 24.0 };
     let h = 84.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
     let bar = Rect::from_min_size(
@@ -1921,7 +1987,7 @@ pub fn band_slider(
     let bubble_text = format!("{:.0}", *value);
     let bg = p.layout(bubble_text.clone(), f_small(), ACCENT_STRONG, f32::INFINITY);
     let bw = bg.size().x + 16.0;
-    let bx = (vx - bw * 0.5).clamp(rect.min.x, rect.max.x - bw);
+    let bx = clamp_safe(vx - bw * 0.5, rect.min.x, rect.max.x - bw);
     let bubble = Rect::from_min_size(Pos2::new(bx, rect.min.y + 1.0), Vec2::new(bw, 22.0));
     p.rect_filled(bubble, round(6.0), Color32::from_rgb(0xe8, 0xf1, 0xff));
     p.galley(
@@ -1972,7 +2038,7 @@ pub fn band_slider(
             if active { TEXT } else { FAINT },
             f32::INFINITY,
         );
-        let lx = (tx - lg.size().x * 0.5).clamp(rect.min.x, rect.max.x - lg.size().x);
+        let lx = clamp_safe(tx - lg.size().x * 0.5, rect.min.x, rect.max.x - lg.size().x);
         if lx - last_label_x > 30.0 {
             p.galley(Pos2::new(lx, ty + 9.0), lg, FAINT);
             last_label_x = lx;

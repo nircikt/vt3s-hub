@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.25";
+pub const APP_VERSION: &str = "1.0.26";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -512,7 +512,9 @@ impl eframe::App for App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(CONTENT_PAD);
-                        let inner_w = ui.available_width() - CONTENT_PAD * 2.0;
+                        // 首帧/窗口被系统压到极窄时 available_width 可能小于 padding，
+                        // 这里兜住负值，避免把负宽度传进页面布局。
+                        let inner_w = (ui.available_width() - CONTENT_PAD * 2.0).max(0.0);
                         if self.update_banner(ui, inner_w) {
                             ui.add_space(GAP);
                         }
@@ -526,15 +528,23 @@ impl eframe::App for App {
                                     Vec2::new(inner_w, ui.available_height()),
                                 ))
                                 .layout(Layout::top_down(Align::Min)),
-                            |ui| match self.page {
-                                Page::Overview => pages::overview::show(self, ui, inner_w),
-                                Page::Dpi => pages::dpi::show(self, ui, inner_w),
-                                Page::Remap => pages::remap::show(self, ui, inner_w),
-                                Page::Perf => pages::perf::show(self, ui, inner_w),
-                                Page::Params => pages::params::show(self, ui, inner_w),
-                                Page::Mouse => pages::mouse::show(self, ui, inner_w),
-                                Page::Firmware => pages::firmware::show(self, ui, inner_w),
-                                Page::About => pages::about::show(self, ui, inner_w),
+                            |ui| {
+                                // 内容区还没达到可排版宽度（首帧或窗口异常窄）就跳过页面，
+                                // 等下一帧拿到真实尺寸再画。
+                                if inner_w >= 320.0 {
+                                    match self.page {
+                                        Page::Overview => pages::overview::show(self, ui, inner_w),
+                                        Page::Dpi => pages::dpi::show(self, ui, inner_w),
+                                        Page::Remap => pages::remap::show(self, ui, inner_w),
+                                        Page::Perf => pages::perf::show(self, ui, inner_w),
+                                        Page::Params => pages::params::show(self, ui, inner_w),
+                                        Page::Mouse => pages::mouse::show(self, ui, inner_w),
+                                        Page::Firmware => pages::firmware::show(self, ui, inner_w),
+                                        Page::About => pages::about::show(self, ui, inner_w),
+                                    }
+                                } else {
+                                    ui.ctx().request_repaint();
+                                }
                             },
                         );
                         ui.add_space(40.0);

@@ -75,9 +75,11 @@ pub fn cols2(
     left: impl FnOnce(&mut App, &mut Ui, f32),
     right: impl FnOnce(&mut App, &mut Ui, f32),
 ) {
+    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
-    let lw = ((width - gap) * frac).round();
-    let rw = width - gap - lw;
+    let lw = ((width - gap) * frac).round().max(0.0);
+    let rw = (width - gap - lw).max(0.0);
     let lrect = Rect::from_min_size(rect.min, Vec2::new(lw, h));
     let rrect = Rect::from_min_size(
         Pos2::new(rect.min.x + lw + gap, rect.min.y),
@@ -108,9 +110,11 @@ pub fn cols2_auto(
     left: impl FnOnce(&mut App, &mut Ui, f32),
     right: impl FnOnce(&mut App, &mut Ui, f32),
 ) {
+    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
     let start = ui.cursor().min;
-    let lw = ((width - gap) * frac).round();
-    let rw = width - gap - lw;
+    let lw = ((width - gap) * frac).round().max(0.0);
+    let rw = (width - gap - lw).max(0.0);
     let mut bottom = start.y;
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -163,7 +167,8 @@ pub fn cols3(
 
 /// 卡片内可用宽度
 pub fn inner(cw: f32) -> f32 {
-    cw - CARD_PAD * 2.0
+    let w = cw - CARD_PAD * 2.0;
+    if w.is_finite() { w.max(0.0) } else { 0.0 }
 }
 
 /// 一组「标签 + 滑杆 + 数值」的行
