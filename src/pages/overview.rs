@@ -353,23 +353,20 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 }
                 1 => {
                     let sel = poll_index(app.edit.polling_hz);
+                    let cur = POLL_HZ.get(sel).copied().unwrap_or(POLL_HZ[0]);
                     let (dec, inc) = big_stepper(
                         ui,
                         ("ov_poll", i),
                         iw,
-                        &format!("{}", POLL_HZ[sel]),
+                        &format!("{}", cur),
                         sel > 0,
                         sel + 1 < POLL_HZ.len(),
                     );
-                    let next = if dec {
-                        Some(sel - 1)
-                    } else if inc {
-                        Some(sel + 1)
-                    } else {
-                        None
-                    };
-                    if let Some(n) = next {
-                        app.edit.polling_hz = POLL_HZ[n];
+                    // 越界一律 None：低档再按「−」/ 高档再按「+」都不会算出非法下标
+                    if let Some(hz) = step_pick(sel, POLL_HZ.len(), dec, inc)
+                        .and_then(|n| POLL_HZ.get(n).copied())
+                    {
+                        app.edit.polling_hz = hz;
                         app.mark_dirty();
                     }
                     ui.add_space(6.0);
@@ -383,23 +380,19 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 }
                 _ => {
                     let sel = poll_index(app.edit.key_scan_hz);
+                    let cur = POLL_HZ.get(sel).copied().unwrap_or(POLL_HZ[0]);
                     let (dec, inc) = big_stepper(
                         ui,
                         ("ov_scan", i),
                         iw,
-                        &format!("{}", POLL_HZ[sel]),
+                        &format!("{}", cur),
                         sel > 0,
                         sel + 1 < POLL_HZ.len(),
                     );
-                    let next = if dec {
-                        Some(sel - 1)
-                    } else if inc {
-                        Some(sel + 1)
-                    } else {
-                        None
-                    };
-                    if let Some(n) = next {
-                        app.edit.key_scan_hz = POLL_HZ[n];
+                    if let Some(hz) = step_pick(sel, POLL_HZ.len(), dec, inc)
+                        .and_then(|n| POLL_HZ.get(n).copied())
+                    {
+                        app.edit.key_scan_hz = hz;
                         app.mark_dirty();
                     }
                     ui.add_space(6.0);
@@ -938,6 +931,23 @@ fn poll_index(hz: u16) -> usize {
     POLL_HZ.iter().position(|v| *v == hz).unwrap_or(0)
 }
 
+/// 在固定档位表里挪一格，越界一律返回 `None`。
+///
+/// 1.0.27 修：1.0.26 里是 `sel - 1` / `sel + 1` 直接当数组下标用，
+/// 最低档点「−」会下溢成 `usize::MAX`、最高档点「+」会得到 `len`，
+/// 结果都是 `index out of bounds` → 进程带走 `0xc0000409`。
+fn step_pick(sel: usize, len: usize, dec: bool, inc: bool) -> Option<usize> {
+    if sel >= len {
+        return None;
+    }
+    match (dec, inc) {
+        (true, false) => sel.checked_sub(1),
+        (false, true) => sel.checked_add(1).filter(|n| *n < len),
+        // 同一帧两下都算触发（长按连发 + 松开）就不动，宁可不响应也不越界
+        _ => None,
+    }
+}
+
 /// 标签行：左边小字标题，右边可选的操作提示。
 fn label_line(ui: &mut Ui, iw: f32, label: &str, hint: &str) {
     let g = ui.painter().layout(label.to_owned(), f_tiny(), FAINT, f32::INFINITY);
@@ -961,6 +971,8 @@ fn stat_row(ui: &mut Ui, iw: f32, label: &str, value: &str, unit: &str, hint: Op
         .layout(value.to_owned(), FontId::proportional(24.0), TEXT, f32::INFINITY);
     let (vr, _) = ui.allocate_exact_size(vg.size(), Sense::hover());
     ui.painter().galley(vr.min, vg, TEXT);
+    // 24px 数字的字面高度比行高矮一点，紧贴着排会让「2」「0」的圆弧压到下一行
+    ui.add_space(4.0);
     if !unit.is_empty() {
         let ug = ui
             .painter()
@@ -1018,10 +1030,11 @@ fn big_stepper(
         "+",
         can_inc,
     );
-    (
-        anim::hold_repeat(ui, &dec, 0.30, 0.028),
-        anim::hold_repeat(ui, &inc, 0.30, 0.028),
-    )
+    // 两个按钮都要照常跑一遍状态机（否则残留的按下状态会粘住），
+    // 但到头的方向直接按 can_dec / can_inc 咬掉，灰掉的箭头点了不算数。
+    let d = anim::hold_repeat(ui, &dec, 0.30, 0.028);
+    let i = anim::hold_repeat(ui, &inc, 0.30, 0.028);
+    (can_dec && d, can_inc && i)
 }
 
 fn step_button(ui: &mut Ui, id: Id, center: Pos2, label: &str, enabled: bool) -> egui::Response {
@@ -1106,6 +1119,56 @@ mod tests {
             step_mode(Some(PerfMode::Office), lo, hi, -1),
             PerfMode::FierceCompete
         );
+    }
+
+    // —— 1.0.27 回归：概览「回报率 / 按键扫描率」步进器越界 ——
+
+    #[test]
+    fn step_pick_stops_at_lowest_slot() {
+        // 1.0.26 就是在这一格 `0usize - 1` 下溢成 usize::MAX 崩的
+        assert_eq!(step_pick(0, POLL_HZ.len(), true, false), None);
+    }
+
+    #[test]
+    fn step_pick_stops_at_highest_slot() {
+        let last = POLL_HZ.len() - 1;
+        assert_eq!(step_pick(last, POLL_HZ.len(), false, true), None);
+    }
+
+    #[test]
+    fn step_pick_moves_one_slot_inside_range() {
+        assert_eq!(
+            step_pick(0, POLL_HZ.len(), false, true).and_then(|n| POLL_HZ.get(n)),
+            Some(&2000)
+        );
+        assert_eq!(
+            step_pick(2, POLL_HZ.len(), false, true).and_then(|n| POLL_HZ.get(n)),
+            Some(&8000)
+        );
+        assert_eq!(
+            step_pick(1, POLL_HZ.len(), true, false).and_then(|n| POLL_HZ.get(n)),
+            Some(&1000)
+        );
+        assert_eq!(
+            step_pick(3, POLL_HZ.len(), true, false).and_then(|n| POLL_HZ.get(n)),
+            Some(&4000)
+        );
+    }
+
+    #[test]
+    fn step_pick_ignores_out_of_range_and_conflicting_input() {
+        // sel 本身越界、或者同一帧两个方向都算触发：都不返回下标
+        assert_eq!(step_pick(POLL_HZ.len(), POLL_HZ.len(), true, false), None);
+        assert_eq!(step_pick(usize::MAX, POLL_HZ.len(), false, true), None);
+        assert_eq!(step_pick(0, POLL_HZ.len(), false, false), None);
+        assert_eq!(step_pick(2, POLL_HZ.len(), true, true), None);
+    }
+
+    #[test]
+    fn poll_index_always_returns_a_valid_slot() {
+        for hz in [0u16, 125, 250, 500, 1000, 2000, 4000, 8000, 65535] {
+            assert!(poll_index(hz) < POLL_HZ.len(), "hz={hz}");
+        }
     }
 }
 
