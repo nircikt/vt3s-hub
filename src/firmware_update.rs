@@ -82,10 +82,13 @@ impl FirmwareChecker {
 pub fn parse_official_page(body: &str) -> Option<OfficialFirmware> {
     let mut best: Option<OfficialFirmware> = None;
     let mut search = 0usize;
-    while let Some(pos) = body[search..].find("VT3S/VT960PRO") {
+    // Next.js 内嵌 JSON 会转义引号，先还原以便同时解析 HTML 与脚本载荷。
+    let body = body.replace("\\\"", "\"");
+    while search < body.len() {
+        let Some(pos) = body[search..].find("VT3S/") else { break };
         let start = search + pos;
-        let end = (start + 1600).min(body.len());
-        let chunk = &body[start..end];
+        // 页面含中文，start + 1600 可能落在多字节字符中间；回退到合法 UTF-8 边界。
+        let chunk = byte_prefix(&body[start..], 1600);
         let ver = chunk.find("-V").and_then(|i| {
             let tail = &chunk[i + 2..];
             let digits: String = tail
@@ -93,7 +96,7 @@ pub fn parse_official_page(body: &str) -> Option<OfficialFirmware> {
                 .take_while(|c| c.is_ascii_digit() || *c == '.')
                 .collect();
             let rest = &tail[digits.len()..];
-            if !digits.is_empty() && digits.contains('.') && rest.starts_with("版") {
+            if !digits.is_empty() && digits.contains('.') && rest.starts_with('版') {
                 Some(digits)
             } else {
                 None
@@ -116,6 +119,7 @@ pub fn parse_official_page(body: &str) -> Option<OfficialFirmware> {
             let len = tail
                 .find('"')
                 .or_else(|| tail.find('<'))
+                .or_else(|| tail.find('\\'))
                 .unwrap_or(tail.len());
             let u = &tail[..len];
             u.ends_with(".exe").then(|| u.to_string())
@@ -128,9 +132,18 @@ pub fn parse_official_page(body: &str) -> Option<OfficialFirmware> {
                 best = Some(cand);
             }
         }
-        search = start + 4;
+        search = start + "VT3S/".len();
     }
     best
+}
+
+/// 取 `s` 的前 `max_bytes` 字节，并保证结尾落在 UTF-8 字符边界上。
+fn byte_prefix(s: &str, max_bytes: usize) -> &str {
+    let mut end = max_bytes.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 fn version_gt(a: &str, b: &str) -> bool {
@@ -174,5 +187,40 @@ mod tests {
         assert_eq!(r.version, "1.6.29");
         assert_eq!(r.date, "20251011");
         assert!(r.url.contains("1_6_29_20251011"));
+    }
+
+    #[test]
+    fn parse_official_page_multibyte_window_does_not_panic() {
+        // 复现 v1.0.29 的崩溃：start=1602，start+1600=3202 落在「新」的 UTF-8 字节中间。
+        // 用真实官方页面片段，在其前面插入多字节中文使窗口右端恰好切在汉字中间。
+        let mut html = "新".repeat(534); // 1602 bytes，恰好使 1602+1600 落在「新」字节中间
+        html.push_str("VT3S/VT960PRO/VT960S-游戏电竞类-V1.6.29版-20251011更新</p><a href=\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"");
+        let r = parse_official_page(&html).unwrap();
+        assert_eq!(r.version, "1.6.29");
+        assert_eq!(r.date, "20251011");
+        assert!(r.url.ends_with(".exe"));
+    }
+
+    #[test]
+    fn parse_official_page_multibyte_window_rolls_back_safely() {
+        let mut html = "新".repeat(534);
+        html.push_str("VT3S/VT960PRO");
+        for _ in 0..250 {
+            html.push_str("-游戏");
+        }
+        html.push_str("-V1.6.29版-20251011更新");
+        html.push_str("<a href=\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"");
+        // 窗口右端落在多字节字符中间这一事实必须成立，且解析不得 panic。
+        assert!(!html.is_char_boundary(1602 + 1600));
+        assert_eq!(byte_prefix(&html[1602..], 1600), &html[1602..1602 + 1599]);
+        let _ = parse_official_page(&html);
+    }
+
+    #[test]
+    fn parse_official_page_escaped_nextjs_payload() {
+        let html = r#"self.__next_f.push([1,"VT3S/VT960PRO/VT960S-游戏电竞类-V1.6.29版-20251011更新\",\"platforms\":[{\"links\":[{\"downloadFile\":{\"url\":\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"}}"#;
+        let r = parse_official_page(html).unwrap();
+        assert_eq!(r.version, "1.6.29");
+        assert!(r.url.ends_with(".exe"));
     }
 }
