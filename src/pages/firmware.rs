@@ -3,6 +3,7 @@ use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
 use eframe::egui::{Ui, Vec2};
+use crate::firmware_update::OFFICIAL_VT3S_PAGE;
 
 fn open_url(url: &str) {
     let _ = std::process::Command::new("cmd")
@@ -32,7 +33,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         .map(|s| s.fw_version.clone())
         .unwrap_or_default();
 
-    let h = 236.0;
+    let h = 296.0;
     cols2(
         ui,
         app,
@@ -62,6 +63,50 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                     iw,
                 );
                 ui.add_space(10.0);
+                let fst = app.firmware_checker.state();
+                match &fst.latest {
+                    Some(info) => {
+                        para(
+                            ui,
+                            &format!("官方最新驱动：V{}（{}更新）", info.version, info.date),
+                            f_tiny(),
+                            ACCENT,
+                            iw,
+                        );
+                        ui.add_space(3.0);
+                        para(
+                            ui,
+                            &format!("官方安装包：{}", info.file_name),
+                            f_tiny(),
+                            FAINT,
+                            iw,
+                        );
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            if button(ui, "fw_official_dl", "下载官方驱动", Btn::Primary, 118.0).clicked() {
+                                open_url(&info.url);
+                            }
+                            ui.add_space(6.0);
+                            if button(ui, "fw_official_page", "官方下载页", Btn::Ghost, 100.0).clicked() {
+                                open_url(OFFICIAL_VT3S_PAGE);
+                            }
+                        });
+                    }
+                    None => {
+                        para(ui, &fst.message, f_tiny(), FAINT, iw);
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            if button(ui, "check_fw_official", "检查官方固件更新", Btn::Soft, 136.0).clicked() {
+                                app.firmware_checker.check_async(ui.ctx().clone());
+                            }
+                            ui.add_space(6.0);
+                            if button(ui, "fw_official_page", "官方下载页", Btn::Ghost, 100.0).clicked() {
+                                open_url(OFFICIAL_VT3S_PAGE);
+                            }
+                        });
+                    }
+                }
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if button(ui, "checkfw", "查看更新", Btn::Ghost, 108.0).clicked() {
                         open_url("https://github.com/nircikt/vt3s-hub/releases");
@@ -116,7 +161,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         ui.add_space(6.0);
         para(
             ui,
-            "这条链路风险极高：进入 bootloader 后设备在设备管理器里是另一个身份，刷坏就变砖，而且没有官方镜像签名校验的下游保障。所以本程序不提供一键刷写，只做版本读取与更新提示。要刷固件请用官方 A HUB。",
+            "这条链路风险极高：进入 bootloader 后设备在设备管理器里是另一个身份，刷坏就变砖，而且没有官方镜像签名校验的下游保障。本程序不提供一键刷写，只做版本读取与官方更新提示；如需刷新固件请下载官方 A HUB 驱动并执行官方刷写流程。",
             f_small(),
             MUTED,
             iw,

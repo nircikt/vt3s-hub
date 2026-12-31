@@ -79,7 +79,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
     });
 
     ui.add_space(GAP);
-    let h3 = 156.0;
+    let h3 = 216.0;
     card(ui, Vec2::new(w, h3), |ui| {
         let iw = inner(w);
         card_head(ui, iw, "自动更新", "GitHub Releases");
@@ -124,5 +124,21 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 }
             }
         });
+        ui.add_space(8.0);
+        rule(ui, iw);
+        ui.add_space(6.0);
+        let auto = crate::autostart::is_enabled();
+        ui.horizontal(|ui| {
+            let label = if auto { "开机自启：已开启" } else { "开机自启：已关闭" };
+            ui.label(egui::RichText::new(label).size(FS_SMALL).color(TEXT));
+            ui.add_space(10.0);
+            if button(ui, "about_autostart", if auto { "关闭自启" } else { "开启自启" }, Btn::Soft, 100.0).clicked() {
+                match crate::autostart::set_enabled(!auto) {
+                    Ok(()) => app.toast(if auto { "已关闭开机自启" } else { "已开启开机自启" }, ui.input(|i| i.time)),
+                    Err(e) => app.toast(format!("设置开机自启失败：{e}"), ui.input(|i| i.time)),
+                }
+            }
+        });
+        para(ui, "当前用户启动项（HKCU Run），无需管理员权限；关闭即移除。", f_tiny(), FAINT, iw);
     });
 }

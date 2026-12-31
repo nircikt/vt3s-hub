@@ -243,6 +243,12 @@ fn worker(
                             s.pid = 0;
                             s.snap = None;
                             s.error = Some(e.clone());
+                            // 断开后不能继续显示上次缓存电量，否则用户会以为鼠标仍在线。
+                            if let Ok(mut st) = status.lock() {
+                                st.battery = -1;
+                                st.charging = false;
+                                st.connection = "未连接".into();
+                            }
                             s.push(format!("连接失败：{}", e));
                         }
                     }
@@ -356,7 +362,7 @@ fn refresh(bridge: &Option<Hid>, state: &Arc<Mutex<LinkState>>, status: &Arc<Mut
         Err(e) => {
             if let Ok(mut s) = state.lock() {
                 s.error = Some(e.clone());
-                s.push(format!("刷新鲜失败：{}", e));
+                s.push(format!("刷新失败：{}", e));
             }
         }
     }

@@ -1042,6 +1042,58 @@ pub fn spawn_status_reader(
             let mut buf = [0u8; 64];
             let mut ticks = 0u32;
             let t0 = std::time::Instant::now();
+            // 最近一次从 0x07 广播或 Feature 0x08 查询拿到有效电量的时刻。
+            // 广播慢/丢失时，用只读 Feature 查询兜底刷新，保证电量显示实时。
+            let mut last_status = std::time::Instant::now();
+            let apply_status = |out: &Arc<Mutex<DeviceStatus>>,
+                                rep: &[u8],
+                                forced: bool,
+                                last_status: &mut std::time::Instant,
+                                slog: &dyn Fn(String),
+                                repaint: &dyn Fn()|
+             -> bool {
+                if rep.len() < 10 || rep[0] != REPORT_ID_STATUS {
+                    return false;
+                }
+                let Some(st) = parse_status(rep) else { return false };
+                if st.battery < 0 && !forced {
+                    return false;
+                }
+                *last_status = std::time::Instant::now();
+                let mut changed = false;
+                let mut saved: Option<(i32, bool, String)> = None;
+                if let Ok(mut guard) = out.lock() {
+                    if st.battery >= 0 {
+                        if guard.battery != st.battery || guard.charging != st.charging {
+                            changed = true;
+                        }
+                        guard.battery = st.battery;
+                        guard.charging = st.charging;
+                        saved = Some((guard.battery, guard.charging, guard.connection.clone()));
+                    }
+                    if st.connection != "未知链路" && guard.connection != st.connection {
+                        guard.connection = st.connection.clone();
+                        changed = true;
+                        if let Some((b, c, _)) = saved.take() {
+                            saved = Some((b, c, guard.connection.clone()));
+                        }
+                    }
+                    if st.dpi_slot > 0 && guard.dpi_slot != st.dpi_slot {
+                        guard.dpi_slot = st.dpi_slot;
+                        changed = true;
+                    }
+                    if st.dpi_x > 0 { guard.dpi_x = st.dpi_x; }
+                    if st.dpi_y > 0 { guard.dpi_y = st.dpi_y; }
+                }
+                if let Some((b, c, conn)) = saved {
+                    crate::link::save_cached_status(b, c, &conn);
+                }
+                if changed {
+                    repaint();
+                }
+                slog(format!("status battery={} charging={} link={}", st.battery, st.charging, st.connection));
+                true
+            };
             let log_path = std::env::var_os("VT3S_HUB_STATUS_LOG");
             let slog = |line: String| {
                 if let Some(p) = log_path.as_ref() {
@@ -1064,21 +1116,7 @@ pub fn spawn_status_reader(
                     .collect::<Vec<_>>()
                     .join(" ");
                 slog(format!("feat08 {hex}"));
-                if rep[0] == REPORT_ID_STATUS {
-                    if let Some(st) = parse_status(&rep[..]) {
-                        if st.battery >= 0 {
-                            if let Ok(mut guard) = out.lock() {
-                                guard.battery = st.battery;
-                                guard.charging = st.charging;
-                                if st.connection != "未知链路" {
-                                    guard.connection = st.connection.clone();
-                                }
-                            }
-                            crate::link::save_cached_status(st.battery, st.charging, &st.connection);
-                            repaint();
-                        }
-                    }
-                }
+                apply_status(&out, &rep, true, &mut last_status, &slog, &repaint);
             }
             // 状态端点打开失败或句柄失效时重连；1.2s 短超时 CancelIoEx 会把约 3 秒
             // 一帧的 0x07 状态包全丢掉，所以让同一个 IRP 长期挂着，每 300ms 检查退出标志。
@@ -1129,6 +1167,14 @@ pub fn spawn_status_reader(
                                 break;
                             }
                             waited += 1;
+                            // 广播超过 700ms 没来时，补一针只读 Feature 0x08 查询：
+                            // 绝不写 06 A5 A3 解锁帧（实测会抑制 0x07 广播），
+                            // 但能从特征端点立刻拿到最新电量，UI 不再卡在「读取中」或旧百分比。
+                            if last_status.elapsed().as_millis() >= 700 {
+                                if let Some(rep) = feature_probe(&ctrl_path, 0x08) {
+                                    apply_status(&out, &rep, false, &mut last_status, &slog, &repaint);
+                                }
+                            }
                             // 关键：状态链路绝不主动写解锁帧。实测每写一次 06 A5 A3，
                             // 设备就把 0x07 广播往后拖甚至彻底停掉（1.4s → 5.6s → 12.8s），
                             // 界面就卡在「读取中」。10 秒收不到包只重开句柄，不发任何帧。
@@ -1145,45 +1191,7 @@ pub fn spawn_status_reader(
                             if read as usize > 8 { buf[8] } else { 0 },
                             t0.elapsed().as_millis()
                         ));
-                        if let Some(st) = parse_status(&buf[..read as usize]) {
-                            // 只覆盖这一包里有效的字段：偶发的短包/查询应答会把电量
-                            // 解析成无效值，整包覆盖会让界面从 100% 掉回「读取中」。
-                            let mut changed = false;
-                            let mut saved: Option<(i32, bool, String)> = None;
-                            if let Ok(mut guard) = out.lock() {
-                                if st.battery >= 0 {
-                                    if guard.battery != st.battery || guard.charging != st.charging {
-                                        changed = true;
-                                    }
-                                    guard.battery = st.battery;
-                                    guard.charging = st.charging;
-                                    saved = Some((guard.battery, guard.charging, guard.connection.clone()));
-                                }
-                                if st.connection != "未知链路" && guard.connection != st.connection {
-                                    guard.connection = st.connection.clone();
-                                    changed = true;
-                                    if let Some((b, c, _)) = saved.take() {
-                                        saved = Some((b, c, guard.connection.clone()));
-                                    }
-                                }
-                                if st.dpi_slot > 0 && guard.dpi_slot != st.dpi_slot {
-                                    guard.dpi_slot = st.dpi_slot;
-                                    changed = true;
-                                }
-                                if st.dpi_x > 0 {
-                                    guard.dpi_x = st.dpi_x;
-                                }
-                                if st.dpi_y > 0 {
-                                    guard.dpi_y = st.dpi_y;
-                                }
-                                if changed {
-                                    repaint();
-                                }
-                            }
-                            if let Some((b, c, conn)) = saved {
-                                crate::link::save_cached_status(b, c, &conn);
-                            }
-                        }
+                        apply_status(&out, &buf[..read as usize], false, &mut last_status, &slog, &repaint);
                     }
                 }
                 CancelIoEx(handle, std::ptr::null());

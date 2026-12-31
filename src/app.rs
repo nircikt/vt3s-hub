@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.27";
+pub const APP_VERSION: &str = "1.0.28";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -127,6 +127,8 @@ pub struct App {
     pub toast_probe: Option<String>,
     /// GitHub Releases 自动更新
     pub updater: crate::update::Updater,
+    /// 官方驱动 / 固件更新查询
+    pub firmware_checker: crate::firmware_update::FirmwareChecker,
 }
 
 impl App {
@@ -252,6 +254,7 @@ impl App {
             hide_frames: 0,
             toast_probe,
             updater: crate::update::Updater::new(),
+            firmware_checker: crate::firmware_update::FirmwareChecker::default(),
         };
         // 托盘动作走独立线程：窗口收进托盘后 egui 不出帧，点击恢复/退出不能挂在 UI 循环上
         #[cfg(windows)]
@@ -290,6 +293,7 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
         self.fps = ctx.input(|i| i.stable_dt).recip().min(240.0);
         self.updater.maybe_auto_check(ctx);
+        self.firmware_checker.maybe_auto_check(ctx);
 
         // 系统托盘：官方图标 + 实时电量；左键点击恢复窗口，右键原生菜单里退出。
         // 隐藏状态下 egui 不出帧，点击/退出由 tray.rs 的独立线程处理，这里只消费「恢复」请求。
@@ -671,7 +675,7 @@ impl App {
         ) {
             return false;
         }
-        if st.phase == Phase::Failed && st.message.contains("检查更新失败") {
+        if st.phase == Phase::Failed && !st.message.contains("发现新版本") {
             return false;
         }
 

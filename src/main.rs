@@ -5,6 +5,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
+mod firmware_update;
 mod anim;
 mod macros;
 mod hid;
@@ -12,6 +14,7 @@ mod link;
 mod model;
 mod pages;
 mod presets;
+mod selftest;
 mod single;
 mod sys;
 mod theme;
@@ -34,6 +37,13 @@ fn main() -> eframe::Result<()> {
         let _ = std::fs::write(path, body);
     }));
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--selftest") {
+        let report = selftest::run_report();
+        print!("{report}");
+        let _ = std::fs::write(std::env::temp_dir().join("vt3s-hub-selftest.txt"), &report);
+        if !report.contains("RESULT=ALL_PASS") { std::process::exit(2); }
+        return Ok(());
+    }
     if let Some(pos) = args.iter().position(|a| a == "--diag") {
         let path = args
             .get(pos + 1)

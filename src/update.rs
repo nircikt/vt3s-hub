@@ -352,7 +352,7 @@ fn latest_via_redirect() -> Result<Release, String> {
     })
 }
 
-fn parse_release(body: &str) -> Result<Release, String> {
+pub(crate) fn parse_release(body: &str) -> Result<Release, String> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|e| format!("解析 GitHub 响应失败：{e}"))?;
     let tag = value
@@ -567,7 +567,7 @@ fn update_file_path(release: &Release) -> PathBuf {
     update_dir().join(name)
 }
 
-fn curl_path() -> PathBuf {
+pub(crate) fn curl_path() -> PathBuf {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
     let p = PathBuf::from(windir).join("System32").join("curl.exe");
     if p.is_file() {
@@ -587,7 +587,7 @@ fn certutil_path() -> PathBuf {
     }
 }
 
-fn proxy_spec() -> Option<String> {
+pub(crate) fn proxy_spec() -> Option<String> {
     for key in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
         if let Ok(v) = std::env::var(key) {
             if let Some(p) = normalize_proxy(&v) {
@@ -648,7 +648,7 @@ fn pick_proxy_server(raw: &str) -> Option<String> {
     }
 }
 
-fn no_window(cmd: &mut Command) {
+pub(crate) fn no_window(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

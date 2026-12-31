@@ -124,7 +124,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                 ui.add_space(2.0);
                 para(
                     ui,
-                    "数据来自鼠标状态广播（约 3 秒一帧）；插线时同步显示充电状态。",
+                    "实时读取：优先 0x07 状态广播，广播间隔较长时用只读 Feature 0x08 补采；插线时同步显示充电状态。",
                     f_tiny(),
                     FAINT,
                     iw,
