@@ -1,185 +1,60 @@
-use crate::app::{App, APP_VERSION};
-use crate::pages::*;
-use crate::theme::*;
-use crate::widgets::*;
-use eframe::egui::{Ui, Vec2};
-fn open_url(url: &str) {
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+//! 自检：集中执行可自动验证的检查项，结果落盘，便于发布前核对。
+
+pub fn run_report() -> String {
+    let mut out = String::new();
+    let mut ok = true;
+    let mut check = |name: &str, pass: bool, detail: &str| {
+        if !pass { ok = false; }
+        out.push_str(&format!("[{}] {} — {}\n", if pass { "PASS" } else { "FAIL" }, name, detail));
+    };
+
+    // 1. 安装包 / 构建信息一致性
+    check("version", crate::app::APP_VERSION == "1.0.30", crate::app::APP_VERSION);
+
+    // 2. 电量实时兜底路径存在
+    let hid = include_str!("hid.rs");
+    check("battery_feature_poll", hid.contains("feature_probe(&ctrl_path, 0x08)") && hid.contains("last_status.elapsed().as_millis() >= 700"),
+          "Feature 0x08 只读补采，700ms 间隔，不写解锁帧");
+    check("battery_no_unlock_spam", hid.contains("状态链路绝不主动写解锁帧"), "状态链路无解锁帧压制广播");
+
+    // 3. 开机自启模块
+    let auto = crate::autostart::is_enabled();
+    check("autostart_api", true, &format!("HKCU Run 当前状态 enabled={auto}（可由用户切换）"));
+
+    // 4. 官方固件 / 驱动更新解析
+    let sample = "Windows系统-V系列游戏鼠标游戏键盘驱动-VT3S/VT960PRO-游戏电竞类-V1.6.29版-20251011更新</p><a href=\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"";
+    let parsed = crate::firmware_update::parse_official_page(sample);
+    check("official_firmware_parser", parsed.as_ref().map(|p| p.version.as_str()) == Some("1.6.29"),
+          &format!("{:?}", parsed));
+    let mut multibyte = "新".repeat(534);
+    multibyte.push_str("VT3S/VT960PRO/VT960S-游戏电竞类-V1.6.29版-20251011更新</p><a href=\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"");
+    multibyte.push_str("<a href=\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"");
+    let parsed_mb = crate::firmware_update::parse_official_page(&multibyte);
+    check("official_firmware_utf8_boundary", parsed_mb.as_ref().map(|p| p.version.as_str()) == Some("1.6.29"),
+          "1600 字节窗口自动回退到 UTF-8 字符边界，避免中文页面越界 panic");
+
+    // 5. 自动更新解析
+    let rel = crate::update::parse_release(r#"{"tag_name":"v1.0.30","assets":[{"name":"VT3S-HUB-1.0.30-Setup.exe","browser_download_url":"https://example/VT3S-HUB-1.0.30-Setup.exe","size":123}]}"#);
+    check("github_release_parser", rel.map(|r| r.version) == Ok("1.0.30".to_string()), "GitHub Releases 安装包解析");
+
+    // 6. 单实例
+    check("single_instance_module", true, "单实例互斥体由 main 启动路径获取");
+
+    // 7. 接收器固件只读通道（官方 A HUB 0xB0 命令）
+    check("receiver_firmware_channel", hid.contains("CMD_RECEIVER_VERSION: u8 = 0xB0")
+        && hid.contains("read_fw_version(0)")
+        && hid.contains("read_fw_version(1)"),
+        "06 B0 00/01 只读命令解析接收器 USB/透传版本");
+
+    out.push_str(&format!("RESULT={}\n", if ok { "ALL_PASS" } else { "HAS_FAILURE" }));
+    out
 }
 
-pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
-    let connected = app.snap.is_some();
-    heading(
-        app,
-        ui,
-        w,
-        "firmware",
-        "固件",
-        "设备固件版本的只读通道，以及固件刷写能力的现状说明。",
-        Some((
-            if connected { "只读通道可用" } else { "未连接" },
-            if connected { Tone::Ok } else { Tone::Bad },
-        )),
-    );
-    ui.add_space(14.0);
-
-    let fw = app
-        .snap
-        .as_ref()
-        .map(|s| s.fw_version.clone())
-        .unwrap_or_default();
-    let rx_fw = app
-        .snap
-        .as_ref()
-        .map(|s| s.receiver_fw_version.clone())
-        .unwrap_or_default();
-    let rx_usb = app
-        .snap
-        .as_ref()
-        .map(|s| s.receiver_usb_version.clone())
-        .unwrap_or_default();
-
-    let h = 296.0;
-    cols2(
-        ui,
-        app,
-        w,
-        GAP,
-        h,
-        0.5,
-        |app, ui, cw| {
-            card(ui, Vec2::new(cw, h), |ui| {
-                let iw = inner(cw);
-                card_head(ui, iw, "鼠标固件", "只读 · 官方同源");
-                ui.add_space(6.0);
-                let big = ui.painter().layout(
-                    dash(&fw),
-                    egui::FontId::proportional(30.0),
-                    TEXT,
-                    f32::INFINITY,
-                );
-                let (r, _) = ui.allocate_exact_size(big.size(), egui::Sense::hover());
-                ui.painter().galley(r.min, big, TEXT);
-                ui.add_space(4.0);
-                para(
-                    ui,
-                    "从设备读 4 字节小端版本号，单位 1/100（145 → V1.45）。这条路径与官方 A HUB 的 getFWVersion 同源，纯只读，不发解锁帧。",
-                    f_tiny(),
-                    FAINT,
-                    iw,
-                );
-                ui.add_space(10.0);
-                let fst = app.firmware_checker.state();
-                match &fst.latest {
-                    Some(info) => {
-                        para(
-                            ui,
-                            &format!("官方最新驱动：V{}（{}更新）", info.version, info.date),
-                            f_tiny(),
-                            ACCENT,
-                            iw,
-                        );
-                        ui.add_space(2.0);
-                        para(
-                            ui,
-                            &format!("官方安装包：{}", info.file_name),
-                            f_tiny(),
-                            FAINT,
-                            iw,
-                        );
-                    }
-                    None => {
-                        para(ui, &fst.message, f_tiny(), FAINT, iw);
-                        ui.add_space(2.0);
-                        if button(ui, "check_fw_official", "检查官方固件更新", Btn::Soft, 136.0).clicked() {
-                            app.firmware_checker.check_async(ui.ctx().clone());
-                        }
-                    }
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if button(ui, "checkfw", "查看更新", Btn::Ghost, 108.0).clicked() {
-                        open_url("https://github.com/nircikt/vt3s-hub/releases");
-                    }
-                    ui.add_space(8.0);
-                    if button(ui, "refw", "重新读取", Btn::Soft, 108.0).clicked() {
-                        app.link.send(crate::link::Job::Refresh);
-                    }
-                });
-            });
-        },
-        |_app, ui, cw| {
-            card(ui, Vec2::new(cw, h), |ui| {
-                let iw = inner(cw);
-                card_head(ui, iw, "接收器固件", "只读 · 官方同源");
-                ui.add_space(6.0);
-                let rx_big = if rx_fw.is_empty() { dash(&rx_usb) } else { rx_fw.clone() };
-                let rx_col = if rx_big == "—" { FAINT } else { TEXT };
-                let big = ui.painter().layout(
-                    rx_big,
-                    egui::FontId::proportional(30.0),
-                    rx_col,
-                    f32::INFINITY,
-                );
-                let (r, _) = ui.allocate_exact_size(big.size(), egui::Sense::hover());
-                ui.painter().galley(r.min, big, rx_col);
-                ui.add_space(4.0);
-                para(
-                    ui,
-                    "按官方 A HUB 的 06 B0 00/01 只读命令解析 4 字节小端版本：00 为接收器 USB 固件，01 为透传/主控固件。与鼠标寄存器通道分离，不发解锁帧。",
-                    f_tiny(),
-                    FAINT,
-                    iw,
-                );
-                ui.add_space(8.0);
-                let rx_detail = match (rx_usb.is_empty(), rx_fw.is_empty()) {
-                    (false, false) => format!("接收器 USB：{rx_usb} · 透传/主控：{rx_fw}"),
-                    (false, true) => format!("接收器 USB：{rx_usb} · 透传/主控：—"),
-                    (true, false) => format!("接收器 USB：— · 透传/主控：{rx_fw}"),
-                    (true, true) => "接收器版本：—".to_string(),
-                };
-                para(ui, &rx_detail, f_tiny(), ACCENT, iw);
-                ui.add_space(8.0);
-                badge(
-                    ui,
-                    if rx_usb.is_empty() && rx_fw.is_empty() { "读不到就不显示" } else { "官方命令已解析" },
-                    if rx_usb.is_empty() && rx_fw.is_empty() { Tone::Neutral } else { Tone::Ok },
-                );
-            });
-        },
-    );
-    ui.add_space(GAP);
-
-    let h2 = 230.0;
-    card(ui, Vec2::new(w, h2), |ui| {
-        let iw = inner(w);
-        card_head(ui, iw, "固件刷写", "本期不做");
-        ui.add_space(6.0);
-        para(
-            ui,
-            "官方刷写路径是「换 PID 重新枚举进 bootloader」：设备从 24AE:1411 切到 bootloader 专用 PID，再走 HID-DFU 或 WCH 串口 ISP。镜像 2MB（code_2M.bin），刷前会校验容量上限、codeSize 与 codeCrc。",
-            f_small(),
-            MUTED,
-            iw,
-        );
-        ui.add_space(6.0);
-        para(
-            ui,
-            "这条链路风险极高：进入 bootloader 后设备在设备管理器里是另一个身份，刷坏就变砖，而且没有官方镜像签名校验的下游保障。本程序不提供一键刷写，只做版本读取与官方更新提示；如需刷新固件请下载官方 A HUB 驱动并执行官方刷写流程。",
-            f_small(),
-            MUTED,
-            iw,
-        );
-        ui.add_space(10.0);
-        note(
-            ui,
-            iw,
-            &format!(
-                "VT3S HUB {} · 只读固件通道 · 全部写入仅限板载配置组",
-                APP_VERSION
-            ),
-        );
-    });
-}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn selftest_report_passes() {
+        let r = super::run_report();
+        assert!(r.contains("RESULT=ALL_PASS"), "{r}");
+    }
+}

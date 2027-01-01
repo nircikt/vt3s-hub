@@ -57,4 +57,4 @@ mod tests {
         let r = super::run_report();
         assert!(r.contains("RESULT=ALL_PASS"), "{r}");
     }
-}
+}

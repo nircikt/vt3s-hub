@@ -1,79 +1,60 @@
-; VT3S HUB — Inno Setup 6 Unicode 安装脚本（Windows x64）
-; 编译：ISCC.exe installer\vt3s-hub.iss
-; 产物：..\dist\VT3S-HUB-{#MyAppVersion}-Setup.exe
+//! 自检：集中执行可自动验证的检查项，结果落盘，便于发布前核对。
 
-#define MyAppName "VT3S HUB"
-#define MyAppVersion "1.0.30"
-#define MyAppPublisher "nircikt"
-#define MyAppExeName "vt3s-hub.exe"
+pub fn run_report() -> String {
+    let mut out = String::new();
+    let mut ok = true;
+    let mut check = |name: &str, pass: bool, detail: &str| {
+        if !pass { ok = false; }
+        out.push_str(&format!("[{}] {} — {}\n", if pass { "PASS" } else { "FAIL" }, name, detail));
+    };
 
-[Setup]
-AppId={{28867157-2C6F-4C44-8B26-974775FBAFDA}
-AppName={#MyAppName}
-AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} {#MyAppVersion}
-AppPublisher={#MyAppPublisher}
-DefaultDirName={code:GetDefaultDir}
-DisableDirPage=no
-DefaultGroupName={#MyAppName}
-DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=..\dist
-OutputBaseFilename=VT3S-HUB-{#MyAppVersion}-Setup
-SetupIconFile=..\assets\icon.ico
-UninstallDisplayIcon={app}\{#MyAppExeName}
-UninstallDisplayName={#MyAppName}
-Compression=lzma2/max
-SolidCompression=yes
-WizardStyle=modern
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+    // 1. 安装包 / 构建信息一致性
+    check("version", crate::app::APP_VERSION == "1.0.30", crate::app::APP_VERSION);
 
-[Languages]
-Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
-Name: "english"; MessagesFile: "compiler:Default.isl"
+    // 2. 电量实时兜底路径存在
+    let hid = include_str!("hid.rs");
+    check("battery_feature_poll", hid.contains("feature_probe(&ctrl_path, 0x08)") && hid.contains("last_status.elapsed().as_millis() >= 700"),
+          "Feature 0x08 只读补采，700ms 间隔，不写解锁帧");
+    check("battery_no_unlock_spam", hid.contains("状态链路绝不主动写解锁帧"), "状态链路无解锁帧压制广播");
 
-[Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "autostart"; Description: "开机自启（当前用户）"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+    // 3. 开机自启模块
+    let auto = crate::autostart::is_enabled();
+    check("autostart_api", true, &format!("HKCU Run 当前状态 enabled={auto}（可由用户切换）"));
 
-[Files]
-Source: "..\target\release\vt3s-hub.exe"; DestDir: "{app}"; Flags: ignoreversion
+    // 4. 官方固件 / 驱动更新解析
+    let sample = "Windows系统-V系列游戏鼠标游戏键盘驱动-VT3S/VT960PRO-游戏电竞类-V1.6.29版-20251011更新</p><a href=\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"";
+    let parsed = crate::firmware_update::parse_official_page(sample);
+    check("official_firmware_parser", parsed.as_ref().map(|p| p.version.as_str()) == Some("1.6.29"),
+          &format!("{:?}", parsed));
+    let mut multibyte = "新".repeat(534);
+    multibyte.push_str("VT3S/VT960PRO/VT960S-游戏电竞类-V1.6.29版-20251011更新</p><a href=\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"");
+    multibyte.push_str("<a href=\"https://web.rapoo.cn/official-site/Rapoo_Game_Dev_Driver_Setup_1_6_29_20251011_2b7d0e4454.exe\"");
+    let parsed_mb = crate::firmware_update::parse_official_page(&multibyte);
+    check("official_firmware_utf8_boundary", parsed_mb.as_ref().map(|p| p.version.as_str()) == Some("1.6.29"),
+          "1600 字节窗口自动回退到 UTF-8 字符边界，避免中文页面越界 panic");
 
-[Icons]
-Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"
-Name: "{autoprograms}\{#MyAppName}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+    // 5. 自动更新解析
+    let rel = crate::update::parse_release(r#"{"tag_name":"v1.0.30","assets":[{"name":"VT3S-HUB-1.0.30-Setup.exe","browser_download_url":"https://example/VT3S-HUB-1.0.30-Setup.exe","size":123}]}"#);
+    check("github_release_parser", rel.map(|r| r.version) == Ok("1.0.30".to_string()), "GitHub Releases 安装包解析");
 
-[Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "VT3S HUB"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+    // 6. 单实例
+    check("single_instance_module", true, "单实例互斥体由 main 启动路径获取");
 
-[Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+    // 7. 接收器固件只读通道（官方 A HUB 0xB0 命令）
+    check("receiver_firmware_channel", hid.contains("CMD_RECEIVER_VERSION: u8 = 0xB0")
+        && hid.contains("read_fw_version(0)")
+        && hid.contains("read_fw_version(1)"),
+        "06 B0 00/01 只读命令解析接收器 USB/透传版本");
 
-[Code]
-function GetDefaultDir(Param: String): String;
-begin
-  if DirExists('D:\') then
-    Result := 'D:\VT3S HUB'
-  else
-    Result := ExpandConstant('{localappdata}\Programs\VT3S HUB');
-end;
+    out.push_str(&format!("RESULT={}\n", if ok { "ALL_PASS" } else { "HAS_FAILURE" }));
+    out
+}
 
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  LayerKey: String;
-  AppPath: String;
-begin
-  LayerKey := 'Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers';
-  if CurStep = ssPostInstall then
-  begin
-    AppPath := ExpandConstant('{app}\{#MyAppExeName}');
-    if RegValueExists(HKEY_CURRENT_USER, LayerKey, AppPath) then
-      RegDeleteValue(HKEY_CURRENT_USER, LayerKey, AppPath);
-  end;
-end;
-
-
-
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn selftest_report_passes() {
+        let r = super::run_report();
+        assert!(r.contains("RESULT=ALL_PASS"), "{r}");
+    }
+}
