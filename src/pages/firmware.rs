@@ -89,6 +89,10 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                             FAINT,
                             iw,
                         );
+                        ui.add_space(5.0);
+                        if button(ui, "fw_official_update", "下载更新", Btn::Primary, 118.0).clicked() {
+                            open_url(&info.url);
+                        }
                     }
                     None => {
                         para(ui, &fst.message, f_tiny(), FAINT, iw);

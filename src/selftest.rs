@@ -46,6 +46,15 @@ pub fn run_report() -> String {
         && hid.contains("read_fw_version(1)"),
         "06 B0 00/01 只读命令解析接收器 USB/透传版本");
 
+    // 8. 固件页下载更新入口与仓库自述文件
+    let firmware_page = include_str!("pages/firmware.rs");
+    check("firmware_download_update", firmware_page.contains("fw_official_update")
+        && firmware_page.contains("下载更新"),
+        "官方驱动有更新时显示「下载更新」按钮");
+    let readme = include_str!("../README.md");
+    check("readme_present", readme.contains("VT3S HUB") && readme.contains("v1.0.30"),
+        "仓库 README.md 存在并标注 v1.0.30");
+
     out.push_str(&format!("RESULT={}\n", if ok { "ALL_PASS" } else { "HAS_FAILURE" }));
     out
 }
