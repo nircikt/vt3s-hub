@@ -14,6 +14,8 @@ fn main() {
 
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=assets/app.manifest");
+    println!("cargo:rerun-if-changed=assets/icon_res.o");
 
     if rc.exists() {
         build_object(&assets, &obj);
@@ -26,8 +28,9 @@ fn main() {
 
 /// 找得到 windres 就重新编译一次；找不到就沿用已生成的目标文件
 fn build_object(assets: &Path, obj: &PathBuf) {
-    const CANDIDATES: [&str; 3] = [
+    const CANDIDATES: [&str; 4] = [
         r"C:\vt3s\mingw64\bin\windres.exe",
+        r"D:\agent\DSH NEXT\Harness\workspace\default-workspace\vt3s-tuner\toolchain\mingw64\bin\windres.exe",
         "windres.exe",
         "x86_64-w64-mingw32-windres.exe",
     ];

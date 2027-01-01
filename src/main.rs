@@ -49,7 +49,11 @@ fn main() -> eframe::Result<()> {
             .get(pos + 1)
             .cloned()
             .unwrap_or_else(|| "hid-diag.txt".to_string());
-        let text = hid::diag();
+        let mut text = hid::diag();
+        if let Ok(dev) = hid::Hid::open() {
+            text.push_str("---- firmware probe ----\n");
+            text.push_str(&dev.probe_firmware());
+        }
         let _ = std::fs::write(&path, text);
         return Ok(());
     }

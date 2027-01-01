@@ -9,7 +9,7 @@ pub fn run_report() -> String {
     };
 
     // 1. 安装包 / 构建信息一致性
-    check("version", crate::app::APP_VERSION == "1.0.29", crate::app::APP_VERSION);
+    check("version", crate::app::APP_VERSION == "1.0.30", crate::app::APP_VERSION);
 
     // 2. 电量实时兜底路径存在
     let hid = include_str!("hid.rs");
@@ -34,11 +34,17 @@ pub fn run_report() -> String {
           "1600 字节窗口自动回退到 UTF-8 字符边界，避免中文页面越界 panic");
 
     // 5. 自动更新解析
-    let rel = crate::update::parse_release(r#"{"tag_name":"v1.0.29","assets":[{"name":"VT3S-HUB-1.0.29-Setup.exe","browser_download_url":"https://example/VT3S-HUB-1.0.29-Setup.exe","size":123}]}"#);
-    check("github_release_parser", rel.map(|r| r.version) == Ok("1.0.29".to_string()), "GitHub Releases 安装包解析");
+    let rel = crate::update::parse_release(r#"{"tag_name":"v1.0.30","assets":[{"name":"VT3S-HUB-1.0.30-Setup.exe","browser_download_url":"https://example/VT3S-HUB-1.0.30-Setup.exe","size":123}]}"#);
+    check("github_release_parser", rel.map(|r| r.version) == Ok("1.0.30".to_string()), "GitHub Releases 安装包解析");
 
     // 6. 单实例
     check("single_instance_module", true, "单实例互斥体由 main 启动路径获取");
+
+    // 7. 接收器固件只读通道（官方 A HUB 0xB0 命令）
+    check("receiver_firmware_channel", hid.contains("CMD_RECEIVER_VERSION: u8 = 0xB0")
+        && hid.contains("read_fw_version(0)")
+        && hid.contains("read_fw_version(1)"),
+        "06 B0 00/01 只读命令解析接收器 USB/透传版本");
 
     out.push_str(&format!("RESULT={}\n", if ok { "ALL_PASS" } else { "HAS_FAILURE" }));
     out

@@ -163,6 +163,8 @@ impl Default for DeviceStatus {
 #[derive(Clone)]
 pub struct Snap {
     pub fw_version: String,
+    pub receiver_fw_version: String,
+    pub receiver_usb_version: String,
     pub active_group: i32,
     pub bank: u8,
     #[allow(dead_code)]
@@ -191,6 +193,8 @@ impl Default for Snap {
     fn default() -> Self {
         Snap {
             fw_version: String::new(),
+            receiver_fw_version: String::new(),
+            receiver_usb_version: String::new(),
             active_group: 1,
             bank: 0x0C,
             pid: 0,

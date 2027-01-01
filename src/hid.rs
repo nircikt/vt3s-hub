@@ -176,6 +176,7 @@ const CMD_WRITE: u8 = 0xA5;
 const FEATURE_DATA_OFFSET: usize = 4;
 const GROUP_BANK: u8 = 0x01;
 const GROUP_ADDR: u8 = 0x0C;
+const CMD_RECEIVER_VERSION: u8 = 0xB0;
 
 const SETTLE_UNLOCK_MS: u32 = 30;
 const SETTLE_WRITE_MS: u32 = 30;
@@ -804,6 +805,45 @@ impl Hid {
         Err(last)
     }
 
+    /// 官方 A HUB VT_nrf54L 固件版本命令（只读 33 字节通道）：
+    /// 06 B0 <sub> 00... → Feature 08: ACK 01 + 4 字节小端版本 + chipID 等。
+    /// sub=0 为 USB 版本，sub=1 为透传/主控版本。
+    fn read_fw_version(&self, sub: u8) -> Result<(String, u8, u8), String> {
+        let mut frame = [0u8; REPORT_BYTES];
+        frame[0] = REPORT_ID_CONTROL;
+        frame[1] = CMD_RECEIVER_VERSION;
+        frame[2] = sub;
+        let mut last = String::new();
+        for _ in 0..3 {
+            if let Err(e) = self.send_frame(&frame) {
+                last = e;
+                continue;
+            }
+            for poll in 0..16 {
+                unsafe { Sleep(if poll == 0 { 20 } else { 15 }) };
+                let Some(report) = self.read_feature_report() else { continue };
+                if report[0] == 0x02 {
+                    continue;
+                }
+                if report[0] != 0x01 {
+                    last = format!("固件版本 ACK=0x{:02X}", report[0]);
+                    break;
+                }
+                if report.len() < 9 {
+                    return Err("固件版本应答长度不足".into());
+                }
+                let raw = u32::from_le_bytes([report[1], report[2], report[3], report[4]]);
+                if raw == 0 || raw >= 100_000 {
+                    return Err(format!("固件版本数值异常：{raw}"));
+                }
+                let ver = format!("V{}.{:02}", raw / 100, raw % 100);
+                return Ok((ver, report[7], report[8]));
+            }
+            unsafe { Sleep(40) };
+        }
+        Err(if last.is_empty() { "固件版本应答超时".into() } else { last })
+    }
+
     /// 读整份配置快照（顺序与官方写入依赖链一致）
     pub fn snapshot(&self) -> Result<(Snap, DeviceStatus), String> {
         // 先解锁再读：A HUB 同时在跑时，握手后第一帧经常被设备吞掉
@@ -856,6 +896,13 @@ impl Hid {
                 snap.fw_version = format!("V{}.{:02}", raw / 100, raw % 100);
             }
         }
+        // 接收器固件版本走官方 A HUB 的 0xB0 命令，而不是配置组寄存器
+        if let Ok((ver, _, _)) = self.read_fw_version(0) {
+            snap.receiver_usb_version = ver;
+        }
+        if let Ok((ver, _, _)) = self.read_fw_version(1) {
+            snap.receiver_fw_version = ver;
+        }
 
         let status = self.fill_status(&snap);
         Ok((snap, status))
@@ -878,6 +925,39 @@ impl Hid {
 
     pub fn switch_group(&self, group: i32) -> Result<(), String> {
         self.write(GROUP_BANK, GROUP_ADDR, &[group as u8])
+    }
+
+    /// 只读诊断：按官方 A HUB VT_nrf54L 固件通道探测接收器/鼠标版本回包。
+    pub fn probe_firmware(&self) -> String {
+        let mut out = String::new();
+        let candidates: [(&str, [u8; 8]); 4] = [
+            ("B0 00 (receiver USB)", [0x06, 0xB0, 0x00, 0, 0, 0, 0, 0]),
+            ("B0 01 (receiver master)", [0x06, 0xB0, 0x01, 0, 0, 0, 0, 0]),
+            ("A5 A3 00 (mouse USB)", [0x06, 0xA5, 0xA3, 0x00, 0, 0, 0, 0]),
+            ("A5 B0 00 (8273 receiver)", [0x06, 0xA5, 0xB0, 0x00, 0, 0, 0, 0]),
+        ];
+        for (name, head) in candidates {
+            let mut frame = [0u8; REPORT_BYTES];
+            frame[..8].copy_from_slice(&head);
+            let mut reply = String::from("无应答");
+            for attempt in 0..3 {
+                if self.send_frame(&frame).is_err() {
+                    reply = "写入失败".into();
+                    break;
+                }
+                for poll in 0..20 {
+                    unsafe { Sleep(if poll == 0 { 20 } else { 15 }) };
+                    let Some(r) = self.read_feature_report() else { continue };
+                    if r[0] == 0x02 { continue; }
+                    reply = format!("ACK={:02X} {}", r[0], hex(&r[..12.min(r.len())]));
+                    break;
+                }
+                if !reply.starts_with("无应答") { break; }
+                if attempt < 2 { unsafe { Sleep(40) }; }
+            }
+            out.push_str(&format!("{name}: {reply}\n"));
+        }
+        out
     }
 }
 

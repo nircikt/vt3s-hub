@@ -38,6 +38,36 @@ pub fn ease(ui: &Ui, id: Id, target: f32, tau: f32) -> f32 {
     cur
 }
 
+/// 与 `ease` 相同，但按真实帧间隔推进动画：鼠标静止后 egui 停止重绘，
+/// 下一帧 `stable_dt` 会退回约 1/60s；若仍用稳定步长，切页胶囊会在鼠标
+/// 重新移动时从旧位置重新滑一段，表现为导航高亮与文字错位。这里用真实
+/// 墙钟时间追赶目标，静止多久就直接落到终点。
+pub fn ease_wall(ui: &Ui, id: Id, target: f32, tau: f32) -> f32 {
+    let now = ui.input(|i| i.time);
+    let mut cur = ui
+        .memory(|m| m.data.get_temp::<f32>(id))
+        .unwrap_or(target);
+    let diff = target - cur;
+    if diff.abs() <= SNAP || tau <= 0.0001 {
+        cur = target;
+    } else {
+        let last = ui
+            .memory(|m| m.data.get_temp::<f64>(id.with("wall")))
+            .unwrap_or(now);
+        let dt = ((now - last).max(0.0).clamp(0.0, 0.5)) as f32;
+        cur += diff * (1.0 - (-dt / tau).exp());
+        if (target - cur).abs() <= SNAP {
+            cur = target;
+        }
+        ui.ctx().request_repaint();
+    }
+    ui.memory_mut(|m| {
+        m.data.insert_temp(id, cur);
+        m.data.insert_temp(id.with("wall"), now);
+    });
+    cur
+}
+
 /// 0..1 的开关量缓动（switch / hover / 选中态都用它）。
 pub fn ease_on(ui: &Ui, id: Id, on: bool, tau: f32) -> f32 {
     ease(ui, id, if on { 1.0 } else { 0.0 }, tau)
@@ -48,6 +78,12 @@ pub fn press_scale(ui: &Ui, id: Id, resp: &Response, pressed: f32) -> f32 {
     let down = resp.is_pointer_button_down_on();
     let tau = if down { 0.012 } else { 0.055 };
     ease(ui, id, if down { pressed } else { 1.0 }, tau)
+}
+
+pub fn press_scale_wall(ui: &Ui, id: Id, resp: &Response, pressed: f32) -> f32 {
+    let down = resp.is_pointer_button_down_on();
+    let tau = if down { 0.012 } else { 0.055 };
+    ease_wall(ui, id, if down { pressed } else { 1.0 }, tau)
 }
 
 /// 线性插值。

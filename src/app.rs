@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, Align2, Color32, Id, Layout, Pos2, Rect, Sense, 
 use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "VT3S HUB";
-pub const APP_VERSION: &str = "1.0.29";
+pub const APP_VERSION: &str = "1.0.30";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -402,29 +402,19 @@ impl eframe::App for App {
                     .galley(Pos2::new(ui.cursor().min.x + 4.0, ui.cursor().min.y), galley, FAINT);
                 ui.add_space(22.0);
 
-                // 导航激活胶囊：跟着 Page::ALL 的序号滑过去，先画先入层，
-                // 后面的图标/文字天然盖在它上面。
-                {
-                    let idx = Page::ALL
-                        .iter()
-                        .position(|p| *p == self.page)
-                        .unwrap_or(0) as f32;
-                    let slide = crate::anim::ease(ui, Id::new("nav-pill"), idx, 0.055);
-                    let row_h = 40.0 + 2.0;
-                    let pill = Rect::from_min_size(
-                        Pos2::new(
-                            ui.cursor().min.x,
-                            ui.cursor().min.y + slide * row_h,
-                        ),
-                        Vec2::new(w, 40.0),
-                    );
-                    ui.painter()
-                        .rect_filled(pill, round(R_SM - 2.0), ACCENT_SOFT);
-                }
-
                 for p in Page::ALL {
                     let active = self.page == p;
-                    if nav_item(ui, p.label(), p.icon(), p.label(), active, w).clicked() {
+                    if nav_item_with_pill(
+                        ui,
+                        p.label(),
+                        p.icon(),
+                        p.label(),
+                        active,
+                        w,
+                        Some(ACCENT_SOFT),
+                    )
+                    .clicked()
+                    {
                         self.page = p;
                     }
                     ui.add_space(2.0);

@@ -3,7 +3,7 @@
 ; 产物：..\dist\VT3S-HUB-{#MyAppVersion}-Setup.exe
 
 #define MyAppName "VT3S HUB"
-#define MyAppVersion "1.0.29"
+#define MyAppVersion "1.0.30"
 #define MyAppPublisher "nircikt"
 #define MyAppExeName "vt3s-hub.exe"
 
@@ -51,7 +51,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait runhidden; Check: WizardSilent
 
 [Code]
 function GetDefaultDir(Param: String): String;
@@ -60,6 +59,20 @@ begin
     Result := 'D:\VT3S HUB'
   else
     Result := ExpandConstant('{localappdata}\Programs\VT3S HUB');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  LayerKey: String;
+  AppPath: String;
+begin
+  LayerKey := 'Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers';
+  if CurStep = ssPostInstall then
+  begin
+    AppPath := ExpandConstant('{app}\{#MyAppExeName}');
+    if RegValueExists(HKEY_CURRENT_USER, LayerKey, AppPath) then
+      RegDeleteValue(HKEY_CURRENT_USER, LayerKey, AppPath);
+  end;
 end;
 
 

@@ -3,8 +3,6 @@ use crate::pages::*;
 use crate::theme::*;
 use crate::widgets::*;
 use eframe::egui::{Ui, Vec2};
-use crate::firmware_update::OFFICIAL_VT3S_PAGE;
-
 fn open_url(url: &str) {
     let _ = std::process::Command::new("cmd")
         .args(["/C", "start", "", url])
@@ -31,6 +29,16 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         .snap
         .as_ref()
         .map(|s| s.fw_version.clone())
+        .unwrap_or_default();
+    let rx_fw = app
+        .snap
+        .as_ref()
+        .map(|s| s.receiver_fw_version.clone())
+        .unwrap_or_default();
+    let rx_usb = app
+        .snap
+        .as_ref()
+        .map(|s| s.receiver_usb_version.clone())
         .unwrap_or_default();
 
     let h = 296.0;
@@ -73,7 +81,7 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                             ACCENT,
                             iw,
                         );
-                        ui.add_space(3.0);
+                        ui.add_space(2.0);
                         para(
                             ui,
                             &format!("官方安装包：{}", info.file_name),
@@ -81,29 +89,13 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
                             FAINT,
                             iw,
                         );
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            if button(ui, "fw_official_dl", "下载官方驱动", Btn::Primary, 118.0).clicked() {
-                                open_url(&info.url);
-                            }
-                            ui.add_space(6.0);
-                            if button(ui, "fw_official_page", "官方下载页", Btn::Ghost, 100.0).clicked() {
-                                open_url(OFFICIAL_VT3S_PAGE);
-                            }
-                        });
                     }
                     None => {
                         para(ui, &fst.message, f_tiny(), FAINT, iw);
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            if button(ui, "check_fw_official", "检查官方固件更新", Btn::Soft, 136.0).clicked() {
-                                app.firmware_checker.check_async(ui.ctx().clone());
-                            }
-                            ui.add_space(6.0);
-                            if button(ui, "fw_official_page", "官方下载页", Btn::Ghost, 100.0).clicked() {
-                                open_url(OFFICIAL_VT3S_PAGE);
-                            }
-                        });
+                        ui.add_space(2.0);
+                        if button(ui, "check_fw_official", "检查官方固件更新", Btn::Soft, 136.0).clicked() {
+                            app.firmware_checker.check_async(ui.ctx().clone());
+                        }
                     }
                 }
                 ui.add_space(6.0);
@@ -121,26 +113,40 @@ pub fn show(app: &mut App, ui: &mut Ui, w: f32) {
         |_app, ui, cw| {
             card(ui, Vec2::new(cw, h), |ui| {
                 let iw = inner(cw);
-                card_head(ui, iw, "接收器固件", "未暴露");
+                card_head(ui, iw, "接收器固件", "只读 · 官方同源");
                 ui.add_space(6.0);
+                let rx_big = if rx_fw.is_empty() { dash(&rx_usb) } else { rx_fw.clone() };
+                let rx_col = if rx_big == "—" { FAINT } else { TEXT };
                 let big = ui.painter().layout(
-                    "—".to_string(),
+                    rx_big,
                     egui::FontId::proportional(30.0),
-                    FAINT,
+                    rx_col,
                     f32::INFINITY,
                 );
                 let (r, _) = ui.allocate_exact_size(big.size(), egui::Sense::hover());
-                ui.painter().galley(r.min, big, FAINT);
+                ui.painter().galley(r.min, big, rx_col);
                 ui.add_space(4.0);
                 para(
                     ui,
-                    "接收器版本不在配置组里，它走一套独立的 65 字节消息族 —— 而本机这台设备的特征通道只返回 33 字节，通道不够。所以这里留空，不猜数字。",
+                    "按官方 A HUB 的 06 B0 00/01 只读命令解析 4 字节小端版本：00 为接收器 USB 固件，01 为透传/主控固件。与鼠标寄存器通道分离，不发解锁帧。",
                     f_tiny(),
                     FAINT,
                     iw,
                 );
                 ui.add_space(8.0);
-                badge(ui, "读不到就不显示", Tone::Neutral);
+                let rx_detail = match (rx_usb.is_empty(), rx_fw.is_empty()) {
+                    (false, false) => format!("接收器 USB：{rx_usb} · 透传/主控：{rx_fw}"),
+                    (false, true) => format!("接收器 USB：{rx_usb} · 透传/主控：—"),
+                    (true, false) => format!("接收器 USB：— · 透传/主控：{rx_fw}"),
+                    (true, true) => "接收器版本：—".to_string(),
+                };
+                para(ui, &rx_detail, f_tiny(), ACCENT, iw);
+                ui.add_space(8.0);
+                badge(
+                    ui,
+                    if rx_usb.is_empty() && rx_fw.is_empty() { "读不到就不显示" } else { "官方命令已解析" },
+                    if rx_usb.is_empty() && rx_fw.is_empty() { Tone::Neutral } else { Tone::Ok },
+                );
             });
         },
     );
